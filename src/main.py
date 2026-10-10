@@ -9,10 +9,62 @@ import uuid
 import zoneinfo
 import sys
 import os
+import time
+import httpx
+from urllib.parse import quote
+from prometheus_client import Histogram, generate_latest
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from metrics import compute_metrics
 
 app = FastAPI(title="svcdesk API")
+
+CUSTOM_BUCKETS = [0.05, 0.10, 0.12, 0.14, 0.15, 0.16, 0.17, 0.18, 0.19, 0.20, 0.21, 0.22, 0.23, 0.24, 0.25, 0.26, 0.28, 0.30, 0.35, 0.40, 0.50, 1.0, 2.0]
+REQUEST_DURATION = Histogram(
+    "http_server_request_duration_seconds",
+    "Request duration in seconds",
+    ["http_request_method", "http_route", "http_response_status_code"],
+    buckets=CUSTOM_BUCKETS
+)
+
+@app.middleware("http")
+async def prometheus_middleware(request: Request, call_next):
+    start_time = time.time()
+    response = await call_next(request)
+    process_time = time.time() - start_time
+    
+    route = request.scope.get("route")
+    route_path = route.path if route else "unmatched"
+
+    REQUEST_DURATION.labels(
+        http_request_method=request.method,
+        http_route=route_path,
+        http_response_status_code=str(response.status_code)
+    ).observe(process_time)
+    
+    return response
+
+@app.get("/metrics")
+def get_metrics():
+    from fastapi import Response
+    return Response(generate_latest(), media_type="text/plain; version=0.0.4; charset=utf-8")
+
+@app.get("/kb/search")
+async def kb_search(q: Optional[str] = None):
+    if not q or len(q) < 1 or len(q) > 200:
+        return JSONResponse(status_code=400, content={"error": "Invalid q"})
+    
+    kb_url = os.environ.get("KB_INDEX_URL", "http://kb-index:8080")
+    
+    async with httpx.AsyncClient() as client:
+        try:
+            resp = await client.get(f"{kb_url}/search?q={quote(q)}", timeout=5.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                return {"query": q, "hits": data.get("hits", [])}
+            else:
+                return JSONResponse(status_code=502, content={"error": {"code": "upstream_unavailable"}})
+        except Exception:
+            return JSONResponse(status_code=502, content={"error": {"code": "upstream_unavailable"}})
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):

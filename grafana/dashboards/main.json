@@ -1,0 +1,35 @@
+{
+  "title": "svcdesk Dashboard",
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "p99 Latency /kb/search",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(http_server_request_duration_seconds_bucket{http_route=\"/kb/search\"}[$__rate_interval])) by (le))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Error Rate /kb/search",
+      "targets": [
+        {
+          "expr": "sum(rate(http_server_request_duration_seconds_count{http_route=\"/kb/search\", http_response_status_code=~\"5..\"}[$__rate_interval]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Request Rate /kb/search",
+      "targets": [
+        {
+          "expr": "sum(rate(http_server_request_duration_seconds_count{http_route=\"/kb/search\"}[$__rate_interval]))",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}
