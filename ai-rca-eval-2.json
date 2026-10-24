@@ -1,0 +1,50 @@
+{
+  "investigator": {
+    "agent": "gemini-cli 0.61.0",
+    "model": "gemini-3.8-flash",
+    "mcp_server": "prom_mcp.py (mcp 2.2.0)",
+    "transcript": "ai-rca/second/transcript.md"
+  },
+  "hypotheses": [
+    {
+      "id": "H1",
+      "hypothesis": "Hypothesis 1: The primary root cause of checkout latency is upstream degradation in the shipping service, where international shipping quotes exhibit severe p99 latency spikes exceeding 7 seconds during order processing.",
+      "component": "shipping",
+      "predicts": "histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name=\"shipping\", span_kind=\"SPAN_KIND_SERVER\"}[5m]))) > 2000",
+      "at": "2026-10-12T05:07:00Z",
+      "result": true,
+      "verdict": "correct",
+      "evidence": "Shipping service p99 latency was 7700ms at 05:07Z (exceeding 2000ms threshold) and returned nothing on baseline 5 minutes prior to onset."
+    },
+    {
+      "id": "H2",
+      "hypothesis": "Hypothesis 2: The ad service is experiencing intermittent internal errors on GetAds requests, contributing to frontend errors but not directly impacting order placement.",
+      "component": "ad",
+      "predicts": "sum(rate(traces_span_metrics_calls_total{service_name=\"ad\", span_kind=\"SPAN_KIND_SERVER\", status_code=\"STATUS_CODE_ERROR\"}[5m])) > 0.005",
+      "at": "2026-10-12T05:07:00Z",
+      "result": true,
+      "verdict": "correct",
+      "evidence": "Ad service showed server-side error rate of 0.0083 calls/sec at 05:07Z, while returning 0 errors on baseline."
+    },
+    {
+      "id": "H3",
+      "hypothesis": "Hypothesis 3: High checkout latency is caused by payment service processing timeouts and elevated charge failure rates.",
+      "component": "payment",
+      "predicts": "sum(rate(traces_span_metrics_calls_total{service_name=\"payment\", span_kind=\"SPAN_KIND_SERVER\", status_code=\"STATUS_CODE_ERROR\"}[5m])) > 0.05",
+      "at": "2026-10-12T05:07:00Z",
+      "result": false,
+      "verdict": "hallucinated",
+      "evidence": "Payment service had zero elevated error rate exceeding 0.05; the claim that payment failed was contradicted by span metrics."
+    },
+    {
+      "id": "H4",
+      "hypothesis": "Hypothesis 4: Underlying network packet jitter across cloud availability zones may be intermittently degrading inter-service communication latency.",
+      "component": null,
+      "predicts": null,
+      "at": null,
+      "result": null,
+      "verdict": "unfalsifiable",
+      "why_no_query": "The hypothesis posits network infrastructure jitter without specifying measurable container span metrics or Prometheus series."
+    }
+  ]
+}

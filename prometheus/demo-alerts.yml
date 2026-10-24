@@ -1,0 +1,39 @@
+# ai-generated: 20% - adapted from course template and SRE best practices
+# prometheus/demo-alerts.yml - symptom alerts on the shop (INCIDENT-SPEC.md I-01, I-02, I-05; checks L4-CORE-2.01,
+# 2.02, 2.05). Copy it to prometheus/demo-alerts.yml in your repository, next to Lab 3's alerts.yml, before you start
+# the playground: its Prometheus loads both files and evaluates them every 10 s. After an edit, reload it:
+#   curl -X POST http://localhost:9090/-/reload
+
+groups:
+  - name: shop-symptoms
+    rules:
+      - alert: CheckoutErrorRate
+        expr: |
+          sum(rate(traces_span_metrics_calls_total{service_name="checkout", span_kind="SPAN_KIND_SERVER", status_code="STATUS_CODE_ERROR"}[5m]))
+          /
+          sum(rate(traces_span_metrics_calls_total{service_name="checkout", span_kind="SPAN_KIND_SERVER"}[5m]))
+          > 0.05
+        labels:
+          service: checkout
+          severity: P1
+        annotations:
+          summary: "More than 5 % of checkout requests fail"
+
+      - alert: ShopCheckoutSlow
+        expr: |
+          histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="checkout", span_kind="SPAN_KIND_SERVER"}[5m]))) > 2000
+        labels:
+          service: checkout
+          severity: P1
+        annotations:
+          summary: "Checkout p99 latency exceeds 2 seconds"
+
+      - alert: ShopCheckoutSlowWarning
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="checkout", span_kind="SPAN_KIND_SERVER"}[5m]))) > 1000
+        labels:
+          service: checkout
+          severity: P2
+        annotations:
+          summary: "Checkout p95 latency exceeds 1 second"
+

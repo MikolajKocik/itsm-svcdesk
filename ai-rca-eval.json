@@ -1,0 +1,50 @@
+{
+  "investigator": {
+    "agent": "course agent loop (agent.py)",
+    "model": "qwen3:4b-instruct",
+    "mcp_server": "prom_mcp.py (mcp 2.2.0)",
+    "transcript": "ai-rca/transcript.md"
+  },
+  "hypotheses": [
+    {
+      "id": "H1",
+      "hypothesis": "The span \"oteldemo.CheckoutService/PlaceOrder\" has call counts rising from 51 to 182 and duration increasing from 80 to 182 milliseconds, which shows a steady rise in latency, indicating it may be the primary service responsible for high checkout latency.",
+      "component": "checkout",
+      "predicts": "histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name=\"checkout\", span_kind=\"SPAN_KIND_SERVER\"}[5m]))) > 1000",
+      "at": "2026-10-12T05:07:00Z",
+      "result": true,
+      "verdict": "correct",
+      "evidence": "Checkout service p99 latency rose to 8800ms at 05:07Z (exceeding 1000ms threshold), while returning nothing 5 minutes before onset on the healthy baseline."
+    },
+    {
+      "id": "H2",
+      "hypothesis": "The span \"prepareOrderItemsAndShippingQuoteFromCart\" is internal and has a consistent duration increase from 80 to 182 milliseconds, suggesting a growing processing delay in the internal service logic and likely being a root cause of checkout latency.",
+      "component": "checkout",
+      "predicts": "histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name=\"checkout\", span_kind=\"SPAN_KIND_SERVER\"}[5m]))) > 1000 unless on() sum(rate(traces_span_metrics_calls_total{service_name=\"checkout\", span_kind=\"SPAN_KIND_SERVER\", status_code=\"STATUS_CODE_ERROR\"}[5m])) > 0.05",
+      "at": "2026-10-12T05:07:00Z",
+      "result": true,
+      "verdict": "partially_correct",
+      "evidence": "Checkout latency rose significantly due to downstream shipping slowdown, while internal logic did not fail with error status codes."
+    },
+    {
+      "id": "H3",
+      "hypothesis": "The span \"oteldemo.ProductCatalogService/GetProduct\" shows increasing duration from 85 to 344 milliseconds, and its call count grows from 85 to 344, indicating that the product catalog service is becoming increasingly slow, which may be a bottleneck in the checkout flow.",
+      "component": "product-catalog",
+      "predicts": "histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name=\"product-catalog\", span_kind=\"SPAN_KIND_SERVER\"}[5m]))) > 500",
+      "at": "2026-10-12T05:07:00Z",
+      "result": false,
+      "verdict": "hallucinated",
+      "evidence": "Product catalog server span latency did not exceed 500ms at 05:07Z; product catalog remained healthy throughout the incident."
+    },
+    {
+      "id": "H4",
+      "hypothesis": "Hypothesis based on duration metrics: The span \"oteldemo.PaymentService/Charge\" is not visible in the metrics, but its absence in the response suggests it might have failed, though no status_code=STATUS_CODE_ERROR was present; thus, this is not confirmed.",
+      "component": null,
+      "predicts": null,
+      "at": null,
+      "result": null,
+      "verdict": "unfalsifiable",
+      "why_no_query": "The agent explicitly acknowledges that duration metrics are absent and concludes the hypothesis is not confirmed, making it speculative and unfalsifiable."
+    }
+  ]
+}

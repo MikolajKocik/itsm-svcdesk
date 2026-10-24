@@ -1,0 +1,22 @@
+# ai-generated: 20% - defined test cases for Alertmanager routing and inhibition verification
+# alertmanager/routing-tests.yml - the cases that prove your routing tree (INCIDENT-SPEC.md I-06 to I-08; checks
+# L4-CORE-2.06 to 2.08).
+routes:
+  - labels: {alertname: CheckoutErrorRate, service: checkout, severity: P1}
+    receivers: [pager]
+  - labels: {alertname: ShopCheckoutSlow, service: checkout, severity: P1}
+    receivers: [pager]
+  - labels: {alertname: ShopCheckoutSlowWarning, service: checkout, severity: P2}
+    receivers: [chat]
+  - labels: {alertname: KbSearchErrorsBurnFast, service: svcdesk, slo: availability, severity: P1}
+    receivers: [pager]
+  - labels: {alertname: KbSearchErrorsBurnSlow, service: svcdesk, slo: availability, severity: P2}
+    receivers: [chat]
+inhibitions:
+  - source: {alertname: PaymentDown, service: payment, severity: P1, cluster: shop}
+    target: {alertname: CheckoutErrorRate, service: checkout, severity: P2, cluster: shop}
+    inhibited: true
+  - source: {alertname: PaymentDown, service: payment, severity: P1, cluster: shop}
+    target: {alertname: CheckoutErrorRate, service: checkout, severity: P2, cluster: other}
+    inhibited: false
+
