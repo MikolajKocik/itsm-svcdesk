@@ -1,0 +1,17 @@
+# ai-generated: 100% - two custom Semgrep rules for svcdesk written with Gemini (CI-SPEC.md P-31)
+rules:
+  - id: svcdesk-deprecated-utcnow
+    languages: [python]
+    severity: WARNING
+    message: datetime.utcnow() is deprecated in Python 3.12+ and returns a naive datetime; use datetime.now(timezone.utc)
+    pattern: datetime.utcnow()
+
+  - id: svcdesk-wallclock-duration-measurement
+    languages: [python]
+    severity: WARNING
+    message: measuring elapsed duration with time.time() is sensitive to NTP clock jumps; use time.perf_counter() or time.monotonic()
+    patterns:
+      - pattern: $ELAPSED = time.time() - $START
+      - pattern-inside: |
+          $START = time.time()
+          ...

@@ -1,3 +1,4 @@
+# ai-generated: 50% - hardened for Lab 5 supply chain and Trivy image gate with Gemini
 # Dockerfile.example - a starting point for a Python 3.13 svcdesk image.
 # Copy it to "Dockerfile" (docker-compose.yml builds from ".") or replace it with your own for any language.
 # Two rules from API.md section 9: install every dependency at BUILD time (the grader's sandbox has no
@@ -9,12 +10,12 @@ FROM python:3.13-slim
 
 WORKDIR /app
 
+# Upgrade OS packages at build time so fixable Debian vulnerabilities do not trip the Trivy image gate.
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+
 # Dependencies first, so Docker caches this layer while you edit code.
-# Create requirements.txt in the repository root with pinned versions, for example (current in September 2026):
-#   fastapi==0.141.1
-#   uvicorn==0.52.4
 COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
+RUN pip install --no-cache-dir --upgrade -r /app/requirements.txt && pip uninstall -y pip
 
 # Your code lives under src/ (see src/README.md). Adjust the module path in CMD to your layout.
 COPY src/ /app/src/

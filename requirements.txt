@@ -1,4 +1,5 @@
-fastapi
-uvicorn
-httpx
-prometheus_client
+# ai-generated: 100% - pinned runtime dependencies for Lab 5 supply chain with Gemini
+fastapi==0.163.1
+uvicorn==0.54.0
+httpx==0.28.1
+prometheus-client==0.26.0
