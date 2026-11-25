@@ -1,0 +1,54 @@
+16:54:42 candidate itsmlab.local/lab6-candidate:d98676193c9b, stable ghcr.io/swasik/svcdesk-v2-seeded:2.0.0, strategy canary
+16:54:42 config: SLO window 30d; availability 0.99 (max burn 10, threshold 0.1); latency 0.95 under 0.25s (max burn 2, threshold 0.1); min_requests 140; interval 5s; timeout 170s; steps 10 50 % for 40 20 s; shadow=nginx (150 reqs)
+16:54:42 Prometheus http://prometheus:9090; Caddy admin http://edge:2019
+16:54:42 weights now 100 0 0
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Recreate 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Recreated 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Starting 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Started 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Waiting 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Healthy 
+16:54:43 svcdesk-canary runs itsmlab.local/lab6-candidate:d98676193c9b
+16:54:43 action [closed-loop] start svcdesk-canary with candidate image at weight 0
+16:54:43 weights now 0 0 100
+16:54:43 action [closed-loop] set weights 0/0/100 for shadow
+16:54:49 action [read-only] read canary SLIs in shadow (tot=98, 5xx=0, slow=0, delta=98)
+16:54:49 shadow [6s/10s]: build_ready=1 total_canary=98 step_tot=98/150 5xx=0 slow=0 delta=98
+16:54:54 action [read-only] read canary SLIs in shadow (tot=298, 5xx=1, slow=0, delta=200)
+16:54:54 shadow [11s/10s]: build_ready=1 total_canary=298 step_tot=298/150 5xx=1 slow=0 delta=200
+16:54:54 shadow passed: 298 searches in 11s (5xx share 0.003355704698 <= 0.1, slow share 0 <= 0.1)
+16:54:54 weights now 90 10 0
+16:54:54 action [closed-loop] set weights 90/10/0 for step-1-10pct
+16:54:59 action [read-only] read canary SLIs in step-1-10pct (tot=116, 5xx=1, slow=0, delta=116)
+16:54:59 step-1-10pct [5s/40s]: build_ready=1 total_canary=414 step_tot=116/140 5xx=1 slow=0 delta=116
+16:55:04 action [read-only] read canary SLIs in step-1-10pct (tot=136, 5xx=1, slow=0, delta=20)
+16:55:04 step-1-10pct [10s/40s]: build_ready=1 total_canary=434 step_tot=136/140 5xx=1 slow=0 delta=20
+16:55:09 action [read-only] read canary SLIs in step-1-10pct (tot=156, 5xx=1, slow=0, delta=20)
+16:55:09 step-1-10pct [15s/40s]: build_ready=1 total_canary=454 step_tot=156/140 5xx=1 slow=0 delta=20
+16:55:14 action [read-only] read canary SLIs in step-1-10pct (tot=176, 5xx=1, slow=0, delta=20)
+16:55:14 step-1-10pct [20s/40s]: build_ready=1 total_canary=474 step_tot=176/140 5xx=1 slow=0 delta=20
+16:55:19 action [read-only] read canary SLIs in step-1-10pct (tot=196, 5xx=1, slow=0, delta=20)
+16:55:19 step-1-10pct [25s/40s]: build_ready=1 total_canary=494 step_tot=196/140 5xx=1 slow=0 delta=20
+16:55:25 action [read-only] read canary SLIs in step-1-10pct (tot=216, 5xx=1, slow=0, delta=20)
+16:55:25 step-1-10pct [31s/40s]: build_ready=1 total_canary=514 step_tot=216/140 5xx=1 slow=0 delta=20
+16:55:30 action [read-only] read canary SLIs in step-1-10pct (tot=236, 5xx=1, slow=0, delta=20)
+16:55:30 step-1-10pct [36s/40s]: build_ready=1 total_canary=534 step_tot=236/140 5xx=1 slow=0 delta=20
+16:55:35 action [read-only] read canary SLIs in step-1-10pct (tot=256, 5xx=1, slow=0, delta=20)
+16:55:35 step-1-10pct [41s/40s]: build_ready=1 total_canary=554 step_tot=256/140 5xx=1 slow=0 delta=20
+16:55:35 step-1-10pct passed: 256 searches in 41s (5xx share 0.00390625 <= 0.1, slow share 0 <= 0.1)
+16:55:35 weights now 50 50 0
+16:55:35 action [closed-loop] set weights 50/50/0 for step-2-50pct
+16:55:40 action [read-only] read canary SLIs in step-2-50pct (tot=20, 5xx=0, slow=0, delta=20)
+16:55:40 step-2-50pct [5s/20s]: build_ready=1 total_canary=574 step_tot=20/140 5xx=0 slow=0 delta=20
+16:55:45 action [read-only] read canary SLIs in step-2-50pct (tot=120, 5xx=1, slow=0, delta=100)
+16:55:45 step-2-50pct [10s/20s]: build_ready=1 total_canary=674 step_tot=120/140 5xx=1 slow=0 delta=100
+16:55:50 action [read-only] read canary SLIs in step-2-50pct (tot=220, 5xx=1, slow=0, delta=100)
+16:55:50 step-2-50pct [15s/20s]: build_ready=1 total_canary=774 step_tot=220/140 5xx=1 slow=0 delta=100
+16:55:55 action [read-only] read canary SLIs in step-2-50pct (tot=320, 5xx=1, slow=0, delta=100)
+16:55:55 step-2-50pct [20s/20s]: build_ready=1 total_canary=874 step_tot=320/140 5xx=1 slow=0 delta=100
+16:55:55 step-2-50pct passed: 320 searches in 20s (5xx share 0.003125 <= 0.1, slow share 0 <= 0.1)
+16:55:55 weights now 0 100 0
+16:55:55 action [closed-loop] set weights 0/100/0 (promote candidate after passing shadow and all canary steps)
+./deploy.sh: line 227: R-19: command not found
+16:55:55 record: /tmp/itsmlab6-id1ujab8/run-2-rc.2/record/CHANGE.md
+16:55:55 outcome: promoted - candidate passed nginx shadow phase and all weighted canary steps (10 50%) within SLO burn-rate thresholds (73 s)

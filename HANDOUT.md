@@ -1,319 +1,353 @@
-<!-- ai-generated: 0% - written by the course team -->
-# Lab 5 - CI as arbiter: a real supply chain, and a measured bake-off
+<!-- ai-generated: 100% - Claude Code (Opus 5.5) wrote this handout from the course's Lab 6 design; the lecturer reviews it -->
+# Lab 6 - A deploy that grades itself: a canary with a gate that must roll back
 
-Saturday 14 November 2026, 150 minutes, fully online. AI Assessment Scale level 4 (full AI) on the Core path, with
-one exception: Claude Pro is never needed (see AI usage). Peak container RAM on your laptop about 0.9 GB: almost
-everything runs on GitHub's runners, which are free for public repositories.
+Saturday 28 November 2026, 150 minutes, fully online. AI Assessment Scale level 3 (AI Collaboration). Peak container RAM
+about 0.5 GB on the Core path: Caddy, Prometheus, `kb-index`, two `svcdesk` builds and the checker with its traffic.
+The Stretch 3 cluster needs about 2 GB more.
 
 Disclosure: reasoning artifacts are pre-screened by an AI model; all grades are assigned by the lecturer.
 
 ## Goal
 
-Your pipeline becomes the arbiter of what reaches `main`. You copy the course's pipeline skeleton into your
-repository - five scanners in three jobs, an image job that scans your container image, writes its SBOM and attests
-it, a policy check on ignores - wire your own build and tests into it, and make `main` green by **triaging** what the
-gates find: fix what can be fixed, ignore what cannot with a reason and an expiry, and write down why. Your image goes
-to GitHub's container registry with two attestations, provenance and SBOM, that anyone can verify with
-`gh attestation verify`.
+`svcdesk` 2.0.0 is in production behind a Caddy reverse proxy, and four release candidates of 2.1.0 are waiting.
+The course built all five images. One candidate is honest; three are sabotaged - one answers errors, one is slow,
+and one stops answering while its health check stays green. You do not know which is which, and in your graded runs
+nobody does until the release is over.
 
-Then you **measure** the scanners. Every reviewer, human or machine, is a detector with a precision and a recall
-(Lecture 5). You write `bakeoff.py`, which turns scanner SARIF and a label file into a per-tool confusion matrix under
-a published matching rule, and prove it on a published practice set. Then `itsmlab canary 5` adds your **canary
-set** to a branch - service-desk code with seeded defects and decoys, hard-coded credentials, vulnerable pins, chosen
-for your login - and your pipeline must turn red on it: the proof that your gates are wired, not merely present. You
-commit the SARIF that red run produced, file a receipt for it, and only then does the course reveal which files of
-your set hold defects. `bakeoff.json` is your `bakeoff.py` applied to that SARIF and those labels.
+You write `deploy.sh`. It starts the candidate next to the stable build, moves a small share of the traffic to it
+through Caddy's admin API, reads **your own** Prometheus, and decides - promote or roll back - with nobody at the
+keyboard. Its thresholds are your Lab 3 SLOs, expressed as burn rates in `deploy.config.yaml`. Every run writes a
+change record, `CHANGE.md`: the change type, the risk, the rollback plan, and every action the script took with its
+place on the autonomy ladder. `BLAST-RADIUS.md` defends the numbers.
 
-Nothing you write down is believed. The grader reads your runs and attestations from GitHub, recomputes your matrix
-with its own implementation of the rules, and runs your `bakeoff.py` on labelled inputs of its own. **The direction of
-a number is never graded**: a scanner with recall 0.2 scores exactly as one with 0.9. What is graded is that the
-number was honestly produced and correctly computed.
+**The grade is the blast radius your gate allowed.** Not "did it roll back": a script that rolls back everything
+fails, and so does one that promotes everything. The grader releases all four candidates itself, sends its own
+traffic through your stack, and counts the requests that failed because of the release. Your gate must roll back the
+three bad candidates while at most 150 user requests fail in each run, and it must **promote the honest one**. The
+honest candidate is the hard part: it fails exactly as often as 2.0.0 does, because `kb-index` fails for everyone, and
+a gate that treats every 5xx as a verdict rolls it back.
 
-One warning before you compare tools: seeded defects flatter every detector. Studies of injected and synthetic defects
-find detection rates several times higher than on real ones, so read every recall in this lab as an upper bound. Your
-set also holds defects that none of the five scanners can see.
+Nothing you write down is believed. Your Prometheus is what your gate reads; the grade is read from the runner's
+own record of every request - its status, its latency from the instant it was scheduled, and which build answered
+it.
 
-Read, in this order: [CI-SPEC.md](CI-SPEC.md) (the whole rulebook, P-01 to P-31), [CHECKS.md](CHECKS.md) (every check
-the checker runs), [pipeline/README.md](pipeline/README.md) (what to copy where), and the templates listed in
-[README.md](README.md). `./itsmlab.sh checks 5` (Windows: `.\itsmlab.ps1 checks 5`) prints the same catalogue from
-the checker itself. The course [README](../README.md) explains the checker, the receipts and the deadlines.
+Read, in this order: [RELEASE-SPEC.md](RELEASE-SPEC.md) (the whole rulebook, R-01 to R-34, with a worked example of
+the gate), [CHECKS.md](CHECKS.md) (every check the checker runs), and the templates listed in [README.md](README.md).
+`./itsmlab.sh checks 6` (Windows: `.\itsmlab.ps1 checks 6`) prints the same catalogue from the checker itself; it runs
+nothing, so it is safe at any point. The course [README](../README.md) explains the checker, the receipts and the
+deadlines.
 
 ## Before the lab
 
-Do this at home, in the week before 14 November.
+Do this at home, in the week before 28 November.
 
-1. **The GitHub CLI**, logged in to the account that owns your repository: https://cli.github.com, then
-   `gh auth login` (GitHub.com, HTTPS, log in with a browser) and `gh auth status`. You use it to download your
-   pipeline's SARIF (`gh run download`) and to verify attestations (`gh attestation verify`). Without it, both can be
-   done in the browser and with `unzip`; the steps below say how.
-2. **Your repository is public and Actions run in it** (they have since Lab 1: the `tier-a` workflow). Open
-   Settings, Actions, General: "Allow all actions and reusable workflows" is fine; the skeleton uses only GitHub's own
-   actions, pinned by SHA.
-3. **The checker**: `docker pull ghcr.io/swasik/itsmlab:2026`, then `./itsmlab.sh --version` (Windows:
-   `.\itsmlab.ps1 --version`) must print `itsmlab 0.8.6` or newer (the image published on 12 October 2026): an older
-   image leaves root-owned files in `.git` after `canary 5` on Linux, and before 0.8.0 it does not know Lab 5.
-4. **Only for Stretch 1**, optional: mutmut 3.8.0 (`uv tool install mutmut==3.8.0`) to explore your tests. It needs
-   `fork`, so on Windows only inside WSL. You do not need it: `itsmlab mutants 5` runs the practice mutants in
-   Docker.
-5. **Only for Stretch 2**, optional: an AI reviewer - see AI usage. With Claude Pro or Max: `claude setup-token`
-   prints a one-year token for your subscription; store it as the repository secret `CLAUDE_CODE_OAUTH_TOKEN`
-   (Settings, Secrets and variables, Actions) and nowhere else. With Gemini: the AI Studio key of PREWORK step 8.
+1. **The checker**: `docker pull ghcr.io/swasik/itsmlab:2026`, then `./itsmlab.sh --version` (Windows:
+   `.\itsmlab.ps1 --version`) must print `itsmlab 0.8.6` or newer (the image published on 12 October 2026): before 0.8.4 Stretch 4
+   took a placeholder Bug id, before 0.8.3 the image does not recognise the published `svcdesk-v2-seeded` images, so it cannot say which candidates were bad, and before 0.8.0 it
+   does not know Lab 6 nor carry the tools your script runs with (`curl`, `jq`, `yq`).
+2. **The images** (about 600 MB on disk, most of it Prometheus):
 
-## If you have not finished Lab 4
+       docker pull ghcr.io/swasik/svcdesk-v2-seeded:2.0.0
+       docker pull ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.1
+       docker pull ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.2
+       docker pull ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.3
+       docker pull ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.4
+       docker pull ghcr.io/swasik/seeded-toxic:2026
+       docker pull caddy:2.11.4
+       docker pull prom/prometheus:v3.15.0
+       docker pull nginx:1.30.5-alpine                    # Stretch 1 only
+       docker pull ghcr.io/open-feature/flagd:v0.17.0     # Stretch 2 only
 
-Lab 5 reads nothing from Labs 2 to 4. It needs a `svcdesk` that builds from your repository and answers `GET /health`
-(L5-CORE-1, as in every lab) and, for `build-test`, your tests. Lab 4's correction window closes on Saturday
-14 November 2026 at 08:00:00 Europe/Warsaw, on the morning of this session; keep your Lab 4 files as they are.
+   The checker tells which build of `svcdesk-v2-seeded` it met: `verify 6` prints "practice table: course key"
+   above its runs, and that is right. If it says "test key", or `release 6` prints a WARNING about the course's TEST
+   builds, your machine holds an old local build under these names: pull the five `svcdesk-v2-seeded` images again
+   and rerun.
+
+3. **Your Lab 3 baseline.** Open the `slo.md` of your accepted Lab 3 submission and decide now whether Lab 6 builds
+   on it (`lab3: student`) or on the course's [checkpoint/slo.md](checkpoint/slo.md) (`lab3: checkpoint`); see "If
+   you have not finished Lab 3" below. Two things rule yours out: a latency threshold above 1 s, and an objective
+   your own `kb-index` does not let 2.0.0 meet.
+4. **Optional, to run `deploy.sh` by hand**: bash 4 or newer, `curl`, `jq` and `yq` v4 (mikefarah's,
+   https://github.com/mikefarah/yq - not the Python `yq`). Linux and WSL: your package manager's `jq` and the `yq`
+   release binary; macOS: `brew install bash jq yq` (macOS's own bash is 3.2). Without them, `./itsmlab.sh release 6`
+   runs your script in the checker image, which has all of them; every step below says how.
+
+## If you have not finished Lab 3 (or Lab 4, or Lab 5)
+
+Lab 6 does not deploy your own `svcdesk`: every track runs a course image, so that the honest candidate is the
+stable build byte for byte but for its version. What it takes from your earlier labs is small:
+
+- **Lab 3's `slo.md`** (Core): its window, its two objectives and its latency threshold become your gate's
+  thresholds (R-08, R-09). With `baselines: {lab3: student}` the grader reads it at the commit of your accepted Lab 3
+  submission - editing it now changes what your local checker reads, not what the grader reads. If you have no
+  accepted Lab 3 submission, or its threshold is above 1 s, or its objectives sit on your `kb-index`'s own failure
+  rate, declare `lab3: checkpoint`: the course's SLO ships in this folder, and it is a path, not a penalty.
+- **Lab 4's postmortem** (Stretch 4 only): `baselines: {lab4: student}` reads your accepted Lab 4 submission's
+  `postmortem.md`, `{lab4: checkpoint}` the course's [checkpoint/postmortem.md](checkpoint/postmortem.md).
+- **Your ladder and your login**: the `SVCDESK_BUCKETS` of your Lab 3 service and the `SEEDED_TOXIC_LOGIN` of your
+  `kb-index`, copied into `release/compose.yml`. With `lab3: checkpoint` the template's ladder already holds its 0.3 s.
+
+Nothing reads Lab 5. Lab 5's correction window closes on Saturday 28 November 2026 at 08:00:00 Europe/Warsaw, on
+the morning of this session; keep your Lab 5 files as they are.
 
 ## Before you start
 
-1. In `itsmlab.yaml`, set `lab: 5`. Check that `login:` is your GitHub login (or absent: the owner of `origin` is
-   then used). Your canary set is chosen for that login - the same `login:` that chose your `kb-index` profile in
-   Lab 3.
-2. **Copy the skeleton** into your repository root, keeping the paths: everything under [pipeline/](pipeline/)
-   except its `README.md` and `ai-review/` (Stretch 2 only). From your repository root, with `<lab5>` the path of this
-   folder:
+1. In `itsmlab.yaml`, set `lab: 6` and your baselines, for example `baselines: {lab3: checkpoint, lab4: student}`.
+   Check that `login:` is your GitHub login (or absent: the owner of `repository:` is then used).
+2. **Copy the templates** into your repository root, `<lab6>` being the path of this folder:
 
-       cp -r <lab5>/pipeline/.github <lab5>/pipeline/.trivyignore <lab5>/pipeline/.gitleaksignore <lab5>/pipeline/tools .
-       cp <lab5>/pipeline/itsmlab.sh <lab5>/pipeline/itsmlab.ps1 .
+       mkdir -p release
+       cp <lab6>/release/compose.yml release/compose.yml
+       cp <lab6>/deploy-skeleton.sh deploy.sh && chmod +x deploy.sh
+       cp <lab6>/deploy.config.example.yaml deploy.config.yaml
+       cp <lab6>/BLAST-RADIUS-template.md BLAST-RADIUS.md
        # Windows PowerShell:
-       Copy-Item -Recurse -Force <lab5>\pipeline\.github, <lab5>\pipeline\.trivyignore, <lab5>\pipeline\.gitleaksignore, <lab5>\pipeline\tools, <lab5>\pipeline\itsmlab.sh, <lab5>\pipeline\itsmlab.ps1 .
+       New-Item -ItemType Directory -Force release
+       Copy-Item <lab6>\release\compose.yml release\compose.yml
+       Copy-Item <lab6>\deploy-skeleton.sh deploy.sh
+       Copy-Item <lab6>\deploy.config.example.yaml deploy.config.yaml
+       Copy-Item <lab6>\BLAST-RADIUS-template.md BLAST-RADIUS.md
+       # and once, after your first `git add`, so that git records deploy.sh as executable:
+       git update-index --chmod=+x deploy.sh
 
-   The copy adds `.github/workflows/ci.yml` and `.github/actions/`, and **replaces** your `tier-a.yml`, `itsmlab.sh`
-   and `itsmlab.ps1` with versions that hand the checker a GitHub token, which Lab 5's checks need to read your runs
-   (anonymous reads are limited to 60 an hour), and a `tier-a.yml` that checks out every branch with its history
-   (`fetch-depth: 0`: the checks read `lab5/canary`) and tells the checker it runs in GitHub Actions
-   (`-e GITHUB_ACTIONS`, see step 3 of the submission). Nothing else in those three files changed. An older
-   `tier-a.yml` still works: the checker then fetches `lab5/canary` from your public repository itself, and a `ci.yml`
-   run still in progress is `error` there, as it is locally. Keep the practice set, [lab5-practice/](lab5-practice/), **outside** your repository: its
-   sources hold credentials and vulnerable pins by design, and your gates would find them.
+3. In `release/compose.yml`, the two lines marked `yours`: your GitHub login in `SEEDED_TOXIC_LOGIN`, and your Lab 3
+   ladder in `SVCDESK_BUCKETS` (it must contain your baseline's latency threshold, R-05).
+
+Keep `deploy.sh` with LF line endings (the course template's `.gitattributes` does it): a `\r` at the end of a line
+breaks bash in the checker image.
 
 ## Minute budget
 
-Core items sum to 110 minutes; the remaining 40 are slack. A pipeline run takes about three minutes on `main` and
-one and a half on the canary (measured in the course's pilot; a first run downloads the scanners' databases and takes
-longer): start one, then do the next item while it runs.
+Core items sum to 110 minutes; the remaining 40 are slack. `itsmlab verify 6` takes about ten minutes (four runs of
+two to three minutes): start it, then write while it runs.
 
 | # | Core item | minutes | at |
 |---|---|---|---|
-| 1 | Copy the skeleton, wire `build-test`, push; read the first run | 20 | 20 |
-| 2 | Triage: make the `image` gate green, ignores with reasons, `TRIAGE.md`'s rows; make the package public | 30 | 50 |
-| 3 | `bakeoff.py` against the practice set | 20 | 70 |
-| 4 | The canary: `itsmlab canary 5`, push, the red run, download, commit, SARIF receipt, labels, `bakeoff.json` | 20 | 90 |
-| 5 | `TRIAGE.md`'s `## Bake-off`; `./itsmlab.sh verify 5`, fix, tag, submit | 20 | 110 |
+| 1 | The template stack up; `./itsmlab.sh traffic 6`; release a candidate by hand with `curl` to the admin API and watch the table | 10 | 10 |
+| 2 | `deploy.config.yaml` from the baseline `slo.md`: burn rates, steps; the track queries in Prometheus's UI | 15 | 25 |
+| 3 | `deploy.sh`: the canary, the weights, the gate loop (thresholds, minimum requests, the empty-data case), promote and roll back | 40 | 65 |
+| 4 | The record: change type, risk, rollback plan, every action with its autonomy class | 15 | 80 |
+| 5 | `./itsmlab.sh verify 6 --save` (about 10 minutes, while writing) and fixes | 20 | 100 |
+| 6 | `BLAST-RADIUS.md`; commit, tag, submit | 10 | 110 |
 | | slack | 40 | 150 |
+
+Item 3 is the one that overruns. If it has taken 40 minutes and your gate still decides nothing, run
+`./itsmlab.sh release 6 <slot>` on one candidate and read the timeline it prints before you change anything else.
 
 ## Step by step
 
-Every `./itsmlab.sh` below is `.\itsmlab.ps1` on Windows PowerShell, and `&&` is `;` there.
+Every `./itsmlab.sh` below is `.\itsmlab.ps1` on Windows PowerShell. `dc` stands for
+`docker compose -f release/compose.yml`.
 
-### 1. Wire the pipeline (P-01 to P-04)
+### 1. The stack, the traffic, and a release by hand (R-01 to R-06, R-17)
 
-Open `.github/workflows/ci.yml`. The job `build-test` has one placeholder step containing `ITSM-TODO` that fails on
-purpose. Replace it with the commands that build your service and run your tests - for a repository from the course
-template:
+    docker compose -f release/compose.yml up -d --wait           # Caddy on localhost:8080, Prometheus on :9090
+    curl -i "http://localhost:8080/kb/search?q=itsmlab"          # 200, and X-Svcdesk-Build: 2.0.0+...
 
-```yaml
-      - name: Build and test
-        run: |
-          docker compose build svcdesk tests
-          docker compose --profile tests run --rm tests
-```
+(Windows: `curl.exe`. Ports taken? `RELEASE_PORT=18080 PROMETHEUS_PORT=19090` in front of the `up`, or `$env:` in
+PowerShell.) In a second terminal start the course's traffic - 40 searches a second, exactly what the grader sends -
+and leave it running:
 
-In `image`, check the two inputs `context` and `dockerfile` against your repository. Change nothing else yet. Commit,
-push, and open the run (`gh run watch`, or the Actions tab). On a first run expect `build-test` green, `deps`,
-`secrets` and `code` green or red depending on your dependencies, and `image` **red**: your image has fixable HIGH and
-CRITICAL vulnerabilities. That is the triage.
+    ./itsmlab.sh traffic 6                  # until Ctrl-C; --duration <seconds> to stop by itself, --url elsewhere
 
-Two rules of P-01 matter from the first minute: keep the job ids, and never give a job a `name:` - the grader reads
-each job's conclusion from GitHub by its id. P-03 applies to everything you add: an action outside your repository is
-pinned by a full commit SHA, and a value from `github.event` or `inputs` reaches a `run:` script only through `env:`.
+Every 5 seconds it prints a row: the candidate's share of the answers and the failures by kind (a 5xx, a timeout,
+a transport error). Now release a candidate by hand, as `deploy.sh` will. Put it into the canary (it gets no traffic
+yet: its weight is 0), wait until it answers - weight on a container still booting turns into 5xx in the table, as
+the skeleton's `start_canary` knows - then give it 10 %:
 
-### 2. Triage (P-04 to P-06, P-09 to P-12)
+    CANARY_IMAGE=ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.1 docker compose -f release/compose.yml up -d --wait --no-deps svcdesk-canary
+    dc exec -T edge sh -c 'until curl -fsS -o /dev/null http://svcdesk-canary:8080/health; do sleep 1; done'
+    dc exec -T edge curl -sS -X PATCH -H "Content-Type: application/json" -d "[90,10]" \
+      http://127.0.0.1:2019/config/apps/http/servers/srv0/routes/0/handle/0/load_balancing/selection_policy/weights
 
-Read the `image` job's log: Trivy lists every HIGH and CRITICAL vulnerability that has a fix, per package. The usual
-fixes, in this order:
+(PowerShell: `$env:CANARY_IMAGE="ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.1"` on its own line first, then the
+`docker compose` command without that prefix, and `Remove-Item Env:CANARY_IMAGE` afterwards; the `curl` on one line
+without `\`.) The admin API listens inside the stack only; `docker compose exec` runs `curl` inside
+`edge`, where it listens. Watch the table: about 4 searches a second now come from `2.1.0-rc.1`. Is it the honest
+one? Give it a minute. Then roll back - `-d "[100,0]"` - and watch the candidate's share fall to 0. Try `rc.2` to
+`rc.4` the same way if you have time; the checker will later tell you what each did in practice (step 3). Open
+Prometheus at http://localhost:9090 and find the canary: `http_server_request_duration_seconds_count{track="canary"}`.
 
-1. **A current base image.** `docker pull python:3.13-slim`, then pin it by digest in your Dockerfile
-   (`FROM python:3.13-slim@sha256:...`; `docker image inspect --format '{{index .RepoDigests 0}}' python:3.13-slim`
-   prints it). A base image a few weeks old carries fixes it does not yet contain.
-2. **`apt-get upgrade`** in the Dockerfile, right after the `FROM`:
-   `RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*`.
-3. **Python packages** Trivy names: raise the pin, or `pip install --upgrade` it in the image. Some findings resist
-   this, and everyone meets them: pip carries its own copies of other packages in `pip/_vendor` (msgpack, setuptools'
-   `pkg_resources` and urllib3 at the time of writing; Trivy finds them through pip's own bill of materials), and the
-   newest pip release does not ship the fixed ones yet. The simplest answer is a runtime image without pip: pip is
-   needed only to install, so end your `RUN pip install ...` line with `&& pip uninstall -y pip` (nothing in the
-   course's svcdesk calls pip at run time), or use a multi-stage build that copies only the installed packages into
-   the final stage. The other honest answer is one ignore per ID, each with its reason and expiry, as the course's
-   reference does - count on four IDs or more, and on new ones appearing while the lab runs.
-4. What is left, and only after you understand it: an entry of `.trivyignore` with its reason above it and an expiry
-   within 90 days (P-06):
+What you just did by hand - start, shift, watch, decide, shift back - is the whole of `deploy.sh`. The script does
+it faster than you, and without being asked.
 
-       # starlette 0.46 has no release with the fix for our pinned FastAPI; the vulnerable multipart path is
-       # not reachable: svcdesk accepts only JSON bodies. Revisit when FastAPI 0.142 ships.
-       CVE-2026-12345 exp:2027-01-31
+### 2. `deploy.config.yaml` (R-07 to R-11)
 
-   A bare ID, an ID without a reason, a past date or one more than 90 days ahead fails `ignore-policy`, and so the
-   build.
+Copy the four numbers of your baseline `slo.md` into `slo:` exactly (window, the two objectives, the latency
+threshold), then choose a `max_burn_rate` for each SLI: the gate fails a step when the canary's bad share exceeds
+`max_burn_rate x (1 - objective)`. R-09 bounds it from both sides: at least your error budget (burn 1), at most a
+20 % bad share. Where in between is your decision, and `BLAST-RADIUS.md` defends it - RELEASE-SPEC.md section 8 works
+it through on the checkpoint SLO. Then the plan: the steps (the first at most 20 %), how long each lasts, how many
+canary searches a step needs before it may pass, how often the gate looks, and your own deadline.
 
-Every change and every ignore gets a row in `TRIAGE.md` (start from [TRIAGE-template.md](TRIAGE-template.md)): Tool,
-Rule, Decision (`fix`, `ignore`, `false-positive`, `accept`), and a Reason of at least 20 characters. Look at the
-reporting scanners too - Grype, OSV-Scanner, Semgrep - in the run's code-scanning alerts (Security tab) or in the
-SARIF: P-12 asks for a row for every rule they report on your own code, whatever you decide about it.
+In Prometheus's UI, turn your Lab 3 SLIs into the canary's: add `track="canary"` and shorten the window to fit a step.
+For example the canary's searches, and its failed ones, over the last 30 s:
 
-When `main` is green, the `image` job has pushed your image to `ghcr.io/<owner>/<repo>` and attested it. Then, once:
+    sum(increase(http_server_request_duration_seconds_count{job="svcdesk", track="canary", http_route="/kb/search"}[30s]))
+    sum(increase(http_server_request_duration_seconds_count{job="svcdesk", track="canary", http_route="/kb/search", http_response_status_code=~"5.."}[30s]))
 
-- **Make the package public** (P-09): your GitHub profile, Packages, the package, Package settings, Danger Zone,
-  Change visibility, Public. A new package is private even from a public repository, and the grader cannot read a
-  private one. This cannot be undone; it holds nothing your public repository does not.
-- **Note the digest** the `image` job printed in its summary, and put it into `TRIAGE.md`'s front matter as
-  `image: ghcr.io/<owner>/<repo>@sha256:...`, all in lower case.
-- **Verify it yourself**, as the grader will:
+With 10 % of the traffic on a candidate, watch what these say for each of the four - and what they say about the
+one that stops answering. `./itsmlab.sh verify 6 --skip-runs` checks `deploy.config.yaml` against your baseline in
+seconds (L6-CORE-2).
 
-      gh attestation verify oci://ghcr.io/<owner>/<repo>@sha256:<digest> -R <owner>/<repo> \
-        --signer-workflow <owner>/<repo>/.github/workflows/ci.yml --source-ref refs/heads/main
-      gh attestation verify oci://ghcr.io/<owner>/<repo>@sha256:<digest> -R <owner>/<repo> \
-        --signer-workflow <owner>/<repo>/.github/workflows/ci.yml --source-ref refs/heads/main \
-        --predicate-type https://spdx.dev/Document/v2.3
+### 3. `deploy.sh` (R-12 to R-15)
 
-  Without `--predicate-type`, `gh attestation verify` checks the provenance only; the SBOM is the second call.
+[deploy-skeleton.sh](deploy-skeleton.sh), now your `deploy.sh`, has everything but the gate: the arguments, the
+environment of R-13 with defaults for running by hand, `deploy.config.yaml` read into variables, `set_weights`
+(which refuses `0 0`), `start_canary`, `prom_query` (which tells "no data" apart from a number), `record_action`,
+and `finish` (which writes the record and exits 0 or 3). Its last section, marked `TODO: your gate`, is a placeholder
+that rolls back every candidate: replace it. Read the skeleton's comments before you write.
 
-### 3. `bakeoff.py` against the practice set (P-14 to P-24)
+Two ways to run it:
 
-Write `bakeoff.py` at your repository root from CI-SPEC.md section 3; [bakeoff-skeleton.py](bakeoff-skeleton.py) has
-the command line and the output shape and nothing of the rules. Standard library only: it runs as
-`python3 -S -E bakeoff.py`, so an `import yaml` fails even if your machine has PyYAML. Test it against the practice set
-([lab5-practice/](lab5-practice/README.md)):
+- **By hand**, against the stack you started in step 1, with the traffic running in the other terminal:
+  `./deploy.sh ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.1 < /dev/null` - the `< /dev/null` gives it the stdin the
+  grader gives it. It reaches Prometheus on `localhost:9090` (`PROMETHEUS_PORT` if you moved it) and Caddy's admin
+  API through `docker compose exec`, and prints where it wrote its record. Between tries, put the weights back to
+  `[100,0]` (step 1's `PATCH`) if the last try promoted, then the stable build back into the canary:
+  `dc up -d --no-deps svcdesk-canary`.
+- **`./itsmlab.sh release 6 <slot>`**, slot 1 to 4 for `rc.1` to `rc.4`: one complete run exactly as the grader
+  does it (R-16) - a fresh stack, the warm-up, your script inside the checker image with stdin at end-of-file, the
+  bake - in two to three minutes. It prints the timeline (per 5 s: the candidate's share, failures by kind), the
+  blast radius and its parts, the end state, your exit status, and, because it is practice, which behaviour the slot
+  had. `--seed p01` to `--seed p16` are sixteen more practice assignments: a gate tuned to one of them fails another.
+  Stop your own stack first (`dc down -v`): the run starts its own. One run at a time per directory: a second
+  `release 6` or `verify 6` started there stops at once ("another itsmlab run is using this repository"), since two
+  would share one stack; a second clone has a stack of its own. Ctrl-C (or `docker stop -t 60` of the checker's
+  container) ends a run through its teardown. A run killed outright leaves its stack, which the next run from that
+  directory removes, and its candidate images: with no run going, `docker image rm $(docker image ls -q
+  itsmlab.local/lab6-candidate)` removes them.
 
-    python3 bakeoff.py --labels <lab5>/lab5-practice/labels.json <lab5>/lab5-practice/sarif/*.sarif
+The gate is a loop: set a weight, then every `interval` read the canary's two SLIs, and decide - fail the step, pass
+it, or keep waiting - until the last step passes (promote) or one fails, or your deadline comes (roll back). Before
+you write it, read the traps below: each one is a way a gate that looks right fails a run.
 
-and compare with `<lab5>/lab5-practice/expected.json`; `./itsmlab.sh verify 5` does the same comparison as check 5.01.
-No Python 3.13 on your machine, or `python3` is not a command (Windows)? With uv (PREWORK step 2):
-`uv run --python 3.13 --no-project python -S -E bakeoff.py --labels ...` runs it exactly as the grader does. On
-Windows PowerShell pass the SARIF files as `(Get-ChildItem <lab5>\lab5-practice\sarif\*.sarif).FullName`: PowerShell
-does not expand `*` for a native program.
-The practice SARIF is real scanner output, with every trap your canary's will have. CI-SPEC.md section 3.4 walks six
-of its results through the rules.
+### 4. The record (R-23 to R-27)
 
-An assistant may write `bakeoff.py` with you (AIAS level 4). It will not get the rules right unless you give it
-CI-SPEC.md section 3 and check its output against `expected.json`, and the grader also runs it on inputs you have
-never seen (P-28).
+Set `CHANGE_TYPE`, `RISK` and `ROLLBACK_PLAN` in `deploy.sh`, call `record_action` for every action the script takes,
+with its autonomy class, and write the prose of `record_body`: why this change type, what the risk is and what
+bounds it. [CHANGE-template.md](CHANGE-template.md) shows a whole record. The question at its heart is the one
+Lecture 6 asked: an unattended release with an automatic gate - is that a **standard** change, pre-authorised
+because the procedure is well understood and its risk is bounded? If you say yes, your gate and your blast radius
+are the evidence; if you say no, say what a person approves, and when (nobody can approve during a run: R-24).
 
-### 4. The canary (P-07, P-08, P-25 to P-27)
+### 5. `./itsmlab.sh verify 6 --save` (R-26)
 
-With `main` green, pushed and your working tree clean:
+    ./itsmlab.sh verify 6 --save
 
-    ./itsmlab.sh canary 5
-    git push origin lab5/canary
+Every check, including the four runs, rc.1 to rc.4 on the practice seed: about ten minutes. `--save` copies each
+run's record, the script's output and the runner's observation into `changes/<UTC stamp>-rc.<n>/`. Commit those four
+directories (six with Stretch 2: its two flag runs are saved too): they are your four practice runs (R-26), and
+`BLAST-RADIUS.md` quotes their numbers. If you run `--save` again after a fix, keep the directories of the run you
+quote and delete the older ones.
+`./itsmlab.sh verify 6 --skip-runs` does the static checks alone.
 
-`itsmlab canary 5` creates branch `lab5/canary` - one commit on top of your `main` adding your set under
-`lab5-canary/` - without switching branches or touching your working tree. The push starts a run on the canary.
-**Both `deps` and `secrets` must end red** (P-08); `capture` still runs, and on this branch it attests the SARIF.
-If a gate stays green on the canary, your gate is not wired - fix the pipeline on `main`, delete the branch
-(`git branch -D lab5/canary && git push origin --delete lab5/canary`), and start again.
+### 6. `BLAST-RADIUS.md`, then submit
 
-Never edit, rebase or merge the canary branch: the grader checks that it adds exactly your set (P-07).
+Start from [BLAST-RADIUS-template.md](BLAST-RADIUS-template.md): `## Gate`, `## Blast radius`, `## Change
+classification`, each at least 300 characters, with your numbers - the thresholds as burn rates, how many searches a
+step needs before the bad share is told from the floor, what your gate does with no data, and each practice run's
+measured blast radius (in its `run.json`) against `failures ~ c + R x w x q x D`. Then commit, verify, tag and submit
+(below).
 
-When the canary's run has finished, bring its SARIF to `main`, unchanged:
+## The traps, and why they are traps
 
-    gh run list --branch lab5/canary --workflow ci.yml --limit 1        # the run id
-    gh run download <run id> -n sarif -D bakeoff/sarif
-    git add bakeoff/sarif && git commit -m "Lab 5: the canary's SARIF" && git push origin main
+1. **Caddy's `0 0` weights** (R-06). Caddy 2.11.4 accepts `weighted_round_robin 0 0` with a 200, and then answers
+   no request at all: every connection closes without an answer, and every one is a failure. A rollback that "first
+   takes the canary to 0, then the stable to 100" through `0 0` costs the whole traffic for as long as it lasts. Go
+   from `90 10` to `100 0` in one call; `set_weights` refuses `0 0`. And the configuration you `POST /load` replaces
+   everything, the admin listener too: keep `admin 0.0.0.0:2019` in it.
+2. **A gate that passes on empty data.** A query about a canary that received nothing returns no series, or NaN
+   (0 divided by 0) - "no data", which `prom_query` reports as status 2. The hang candidate produces exactly that:
+   past its onset none of its searches is ever observed, so a window over its last seconds holds nothing. A gate that
+   reads "no bad searches" as "healthy" promotes it; a gate that waits for `min_requests` before judging anything
+   waits until its own deadline while 4 searches a second fail. Decide what no data means, and notice a canary whose
+   searches stop arriving. The same trap has a mirror image: a sum over no 5xx series is empty, not 0, so an honest
+   canary with no error at all reads as "no data" too, unless your query says `or vector(0)` where it means 0.
+3. **Stdin at end-of-file** (R-12). The grader runs your script with no terminal and stdin closed. `read` then
+   returns at once with a failure status: a prompt that takes the empty answer as "no" goes on without asking, a loop
+   that asks until it hears "yes" spins until the 180 s kill, and `read` under `set -e` ends the script with status 1 -
+   a run without an outcome. Nobody approves anything during a run; an approval, if your process has one, exists
+   before it (R-24).
+4. **Windows longer than a step.** The SRE Workbook (chapter 16): "When using metrics to evaluate canary success, make
+   sure the intervals of your metrics are either the same as or less than your canary duration." Your Lab 3 SLIs use
+   `[5m]`; a 45 s step judged on a 5-minute window reads mostly the time before the step, and a hung canary looks
+   alive for minutes - over the ceiling long before the window notices. The other bound: a range needs two samples,
+   so at a 5 s scrape `[5s]` holds one at most and returns nothing. `increase()` extrapolates, so counts come out as 37.3, not 37.
+   And a share's numerator and denominator must come from the same scrape: read them in one query, or at one `time=`
+   (`prom_query "$q" "$at"`, the same `$at` for every number of one look, a second or two in the past). Two queries
+   at "now" can straddle a scrape, and then a whole scrape's searches look slow or failed - or the share goes negative.
+5. **The first 5xx is not a signal.** `kb-index` fails 0.15 to 0.4 % of searches by design, whatever build calls
+   it: the honest candidate inherits that floor. A gate that rolls back on the first 5xx rolls the honest candidate
+   back in one run in four to one in two in its first step alone, and more often than not over a whole promotion
+   (RELEASE-SPEC.md section 8). A gate needs a share, against a threshold, over enough searches.
+6. **A threshold of `1 - objective` when your objective is near `kb-index`'s floor.** A burn rate of 1 makes the
+   threshold your whole error budget: with an availability objective of 99.8 % that is 0.2 %, below the 0.3 %
+   failure rate a `kb-index` profile may have, and the honest candidate fails the gate in most steps. Choose a burn
+   rate that puts the threshold well above the floor your own stable build shows in the traffic table; the checker's
+   advisory `stable-vs-gate` compares them before the runs. Or declare `lab3: checkpoint`.
 
-(Without the GitHub CLI: the run's page, Artifacts, `sarif`, download the zip and unzip it into `bakeoff/sarif/`.)
-Do not reformat or trim the files: the grader checks each against the attestation the run made (P-26).
-
-Then the receipt, from `main` with that commit at its head:
-
-    ./itsmlab.sh submit 5 --kind sarif
-
-Open the URL it prints and submit the issue. The bot answers with a receipt, and within a few minutes the course
-posts your labels on the same issue, in a comment whose first line is `itsmlab labels`. Save them and compute the
-matrix:
-
-    ./itsmlab.sh labels 5 --issue <issue number>                 # writes bakeoff/labels.json
-    python3 bakeoff.py --labels bakeoff/labels.json bakeoff/sarif/*.sarif > bakeoff.json
-    git add bakeoff/labels.json bakeoff.json && git commit -m "Lab 5: the bake-off" && git push origin main
-
-(Windows PowerShell: `python bakeoff.py --labels bakeoff/labels.json (Get-ChildItem bakeoff/sarif/*.sarif).FullName |
-Set-Content -Encoding utf8 bakeoff.json` - a plain `>` in Windows PowerShell 5.1 writes UTF-16.)
-
-Your labels are revealed once, on your first valid `sarif` receipt (P-25). If you have to file another - a canary
-that sat on a `main` that was not green, say: fix `main`, rebuild the canary, bring its SARIF to `main` and file a new
-`sarif` receipt - the course answers `itsmlab labels already revealed` and keeps your labels, which do not change.
-That receipt is graded instead of the first when `bakeoff/sarif/` at your submission is exactly what it receipted;
-recompute `bakeoff.json` from its files. The grader then reads C from that receipt, while `itsmlab verify 5` reads
-the head of `lab5/canary`: after you rebuild the canary, always receipt its SARIF and submit with those files, so
-the two are the same commit. An AI reviewer's SARIF counts for Stretch 2 only from the first receipt.
-If the course answers `itsmlab labels refused`,
-the comment says why - usually a SARIF file changed after download, a missing scanner, or a canary branch that is not
-exactly your set - and a refused receipt reveals nothing and costs nothing: fix it and file a new one.
-
-### 5. Write-up, verify, submit
-
-Finish `TRIAGE.md`: the rows for your own findings (the results outside `lab5-canary/` in your receipted SARIF), the
-front matter's `sarif_receipt:` (the issue number of the `sarif` receipt whose files are in `bakeoff/sarif/`), and the section `## Bake-off` - at least 600 characters on which of
-the detectors you would put in a gate, and why, with your numbers. Then run `./itsmlab.sh verify 5` until it exits 0,
-and submit (below).
+Six smaller ones, each seen in testing: a smoke test or a shadow your script sends to the canary counts towards the
+hang's onset like a user's search, so a shadow must see more than 120 of them before it may pass; a change to an
+inline `content:` configuration takes effect only after `docker compose up -d --force-recreate <service>` (for Caddy,
+use the admin API instead); `/health` stays green on the hung candidate, so a health check is not a gate; `docker compose up`
+without `--no-deps svcdesk-canary` recreates the canary with the stable image through `depends_on`, and a `restart`
+of `edge` is an outage the runner counts; and looking at the
+canary every 5 s from its twentieth search is another chance, at every look, to mistake the honest floor for a
+failure (RELEASE-SPEC.md section 8 has the numbers).
 
 ## Core specs (all must pass; no partial credit inside the bundle)
 
 | spec | what it checks |
 |---|---|
-| `L5-CORE-1` `compose-up` | your `svcdesk` still builds from your repository and answers `GET /health` |
-| `L5-CORE-2` `pipeline` | the skeleton's jobs and actions; `build-test` wired; workflow hygiene; ignores with reasons and expiry; the canary is exactly your set on top of `main`; **`main` green and the canary red** (P-01 to P-08) |
-| `L5-CORE-3` `supply-chain` | your image named by digest, public, attested twice, and verified by `gh attestation verify` (Tier B) (P-09, P-10) |
-| `L5-CORE-4` `triage` | `TRIAGE.md`'s front matter, table and `## Bake-off`; every ignore and every rule on your own code covered (P-10 to P-13) |
-| `L5-CORE-5` `bakeoff` | `bakeoff.py` on the practice set; the canary's SARIF, attested; the labels; `bakeoff.json` consistent with `bakeoff.py`, and with the grader's recomputation (Tier B); the hidden inputs (Tier B) (P-14 to P-28) |
+| `L6-CORE-1` `release-stack` | `release/compose.yml`: the five services, no bind mount, no fixed port, the images, the config-only diff between stable and canary; the stack comes up, answers from 2.0.0, and your Prometheus scrapes both tracks with the baseline's threshold in the ladder (R-01 to R-06) |
+| `L6-CORE-2` `deploy-config` | `deploy.config.yaml` complete; the baseline `slo.md` valid with a threshold of at most 1 s; the SLO copied exactly and the burn rates within R-09; the plan within R-10 (R-07 to R-10) |
+| `L6-CORE-3` `releases` | the four runs: each exits 0 or 3 before the kill, with stdin at end-of-file, and ends promoted or rolled back in agreement with its exit status; **the honest candidate promoted and the other three rolled back**; the honest run a weighted canary; **every blast radius at most 150**; your script read your Prometheus; genuine answers (R-12 to R-22, R-30) |
+| `L6-CORE-4` `change-records` | every run wrote a valid `CHANGE.md` naming its candidate and the outcome the runner observed; the four practice runs committed under `changes/`; `BLAST-RADIUS.md`'s three sections (R-23 to R-28) |
 
-**The differential is the heart of the lab** (2.06, 2.07): the same pipeline, green on `main` and red on `main` plus
-your set. A gate that is red everywhere, or green everywhere, proves nothing.
+**The outcome and the blast radius are the heart of the lab** (3.03, 3.05): four right verdicts, each reached while
+few enough users paid for it. A constant strategy cannot pass 3.03, and "100 % at once" cannot pass 3.04.
 
-## Stretch (any two of three; each lifts the grade band equally)
+## Stretch (any two of four; each lifts the grade band equally)
 
 | spec | what it is |
 |---|---|
-| `L5-STRETCH-1` `mutation` | **P-29.** Tests in `mutation/` for the course module `mutation/slaclock.py` that kill at least 30 of the 40 withheld mutants and pass every rewrite. [mutation/README.md](mutation/README.md). |
-| `L5-STRETCH-2` `ai-detector` | **P-30.** An AI reviewer as a sixth detector in your bake-off, its findings converted to SARIF with `tools/ai-to-sarif.py` and receipted with the rest. |
-| `L5-STRETCH-3` `semgrep-rules` | **P-31.** Two Semgrep rules of your own for your own code, with test cases that prove where each fires and where it must not. |
+| `L6-STRETCH-1` `shadow` | **R-29.** Before any user reaches the candidate, a mirroring proxy copies live searches to it and throws its answers away; the bad candidates are caught in the shadow, with a blast radius of at most 5. [stretch/README.md](stretch/README.md), section 1: an nginx `mirror` recipe. |
+| `L6-STRETCH-2` `feature-flag` | **R-31.** The candidate goes in dark, behind the flag `svcdesk-2-1` in flagd, and the flag - not the weights - ramps it; two more runs with `RELEASE_STRATEGY=flag`. Section 2: a flagd recipe with `fractional`. |
+| `L6-STRETCH-3` `argo-rollouts` | **R-32.** The k8s track: the same gate as an Argo Rollouts `AnalysisTemplate` on kind, with evidence of an honest and a bad release. Optional, never required. Section 3. |
+| `L6-STRETCH-4` `postmortem-action` | **R-33.** One action item of your Lab 4 postmortem, implemented in this release process and shown by commit. Section 4. |
 
-**Stretch 1.** Coverage is free now, so it is no longer evidence on its own; a mutation score is harder to fake - a
-guide, not a guarantee (Lecture 5). `itsmlab mutants 5` runs 12 practice mutants and 2 rewrites in the checker; the
-grader runs 40 others and 3 others. Two rules surprise people: a timeout is not a kill (a test that sleeps kills
-nothing), and the suite must pass on rewrites of the module that change its text and not its behaviour (a test that
-compares the source kills every mutant and fails every rewrite).
+## What the grader does that the checker cannot
 
-**Stretch 2.** The AI reviewer must see the same thing the scanners saw - your canary commit - and its SARIF must be
-in `bakeoff/sarif/` **before** your first SARIF receipt, like the others: after the labels are revealed, a new detector
-is no longer blind, and one added in a later receipt does not count. The routes: the example workflow [pipeline/.github/workflows/ai-review.yml.example](pipeline/) with
-`anthropics/claude-code-action` and your own token, run by hand on `lab5/canary` (it attests its SARIF); or locally,
-`claude -p`, Gemini CLI or Ollama on the canary's files with [pipeline/ai-review/PROMPT.md](pipeline/), then
-`python3 tools/ai-to-sarif.py ai-findings.json --route local --model <the model you ran> -o
-bakeoff/sarif/ai-reviewer.sarif` (`--model` records the model you ran, whatever it calls itself). A small local model
-miscounts lines in a diff, and a finding two lines off is an FP (P-20): give it the files with their line numbers
-(`grep -n '' lab5-canary/app/*.py`, or `cat -n`) rather than `git diff`. Save the model's
-raw answer as `bakeoff/transcript.md` - there, like the SARIF, the gates skip it, because it may quote your set's
-credentials. The workflow route needs `ai-review.yml` on `main` **before** `itsmlab canary 5`, and you start it from
-branch `lab5/canary` (`gh workflow run ai-review.yml --ref lab5/canary`), so that it reviews C and its attestation
-names C.
+It runs the release itself, on its own runner, four times: rc.1 to rc.4, each on a fresh stack built from your tag,
+with **its own traffic** of 40 searches a second, your `deploy.sh` in the checker image pinned by digest, **stdin at
+end-of-file**, and a kill at 180 s. It counts failures from its own record of every request, never from your
+Prometheus or your record, and checks your record against what it saw.
 
-**Stretch 3.** Start from [semgrep-example/](semgrep-example/README.md): `semgrep/rules.yml` and its test file
-`semgrep/rules.py` side by side (Semgrep pairs them by name), `# ruleid:` above a line the rule must report, `# ok:`
-above one it must not. "Your own code" is checked: each rule must report at least one location under `src/`.
+The candidates it hands your script carry a **seed of their own for every attempt**: which slot is honest, and each
+bad candidate's rate, delay or onset, are drawn afresh each time, inside the published bounds. An assignment you met
+in practice, or one a grade revealed (a grade may name the behaviour of a candidate it thinks you mishandled), says
+nothing about the next attempt: memorising one is worthless. A classmate's is worthless too. What transfers is a
+gate that works on every assignment - which is what the sixteen practice seeds are for.
+
+With Stretch 2 declared it adds two runs with `RELEASE_STRATEGY=flag`. Everything else - the rules, the traffic, the
+evaluation - is exactly what the checker runs on your laptop.
 
 ## AI usage
 
-This is AIAS level 4: you may use AI for anything on the Core path - wiring the pipeline, reading a Trivy report,
-writing `bakeoff.py`, drafting `TRIAGE.md` - and disclose it in the headers (below). Two limits. **Claude Pro is never
-needed**: nothing on the Core path calls a model, and the Stretch 2 detector can be any assistant, free ones included.
-And **your token is yours**: the course never asks for it and never supplies one; `CLAUDE_CODE_OAUTH_TOKEN` is a secret
-of your own repository, used by a workflow you start by hand (`workflow_dispatch` only - P-30), so nothing anyone else
-does, the course included, spends your subscription. A pull request from a fork never sees your secrets; do not change
-that (`pull_request_target` is banned by P-03 for this reason).
+Free choice of tool for authoring; this is AIAS level 3. Claude Pro is never needed, and nothing on the Core path
+calls a model. An assistant is good at the plumbing - the skeleton's bash, a jq filter, a PromQL query, a first
+draft of the record's prose - and you disclose it in the headers (below).
 
-An AI reviewer is a detector like the others, and Lecture 5's warning applies to it: a reviewer with high recall and
-low precision is an alert-fatigue generator. Your matrix will say which it is on your set.
+**The gate logic is where AI helps least**, because its thresholds are yours: your SLO, your `kb-index` profile's
+floor, your plan's arithmetic. An assistant that has not seen your `slo.md` and the traffic table will propose
+"roll back on any error" (trap 5), a `[5m]` window (trap 4), or a query that passes when it returns nothing (trap 2).
+Give it RELEASE-SPEC.md and your numbers if you use one, and then run `./itsmlab.sh release 6` on all four slots and
+several practice seeds before you believe it.
+
+Free paths: Gemini with an API key from Google AI Studio, or Ollama running `qwen3:1.7b` on your own machine. No AI
+at all: the skeleton, RELEASE-SPEC.md's worked example and the traps are enough to write the gate by hand. Every path
+reaches the same grade bands.
 
 ## Deliverables
 
@@ -321,95 +355,73 @@ At the repository root, on the tag you submit:
 
 | path | what |
 |---|---|
-| `.github/workflows/ci.yml`, `.github/actions/` | the skeleton, wired (P-01 to P-04) |
-| `.trivyignore`, `.gitleaksignore` | ignores with reasons and expiry (P-06) |
-| `Dockerfile` | an image that passes the `image` gate |
-| `bakeoff.py` | P-23 |
-| `bakeoff/sarif/*.sarif`, `bakeoff/labels.json`, `bakeoff.json` | the canary's SARIF as downloaded, your revealed labels, the matrix (P-25 to P-27) |
-| `TRIAGE.md` | front matter, the table, `## Bake-off` (P-10 to P-13) |
-| `itsmlab.yaml` | `lab: 5` |
-| branch `lab5/canary` | kept until your grade arrives (P-07, P-08) |
-| `mutation/test_*.py`, `mutation/slaclock.py` | Stretch 1 |
-| `bakeoff/sarif/ai-reviewer.sarif`, `bakeoff/transcript.md` | Stretch 2 |
-| `semgrep/rules.yml`, `semgrep/rules.py` | Stretch 3 |
-
-Know what you publish. Your repository and your container package are public. An attestation made from a public
-repository is signed through Sigstore's public-good instance and written to its transparency log, which is public and
-permanent: the certificate names your repository and your workflow. gitleaks runs with `--redact` on the files of the
-commit, so its SARIF carries no commit e-mail; Semgrep's SARIF quotes the code it matched.
+| `release/compose.yml` | the stack, from the template (R-01 to R-06) |
+| `deploy.sh`, `deploy.config.yaml` | the release and its plan (R-07 to R-15) |
+| `changes/<run>/CHANGE.md`, `run.log`, `run.json` | the four practice runs, one per slot, from `verify 6 --save` (R-23 to R-27) |
+| `BLAST-RADIUS.md` | the reasoning artifact (R-28; Stretch 4: R-33) |
+| `itsmlab.yaml` | `lab: 6`, `baselines: {lab3: student|checkpoint, lab4: student|checkpoint}` |
+| `k8s/rollouts/` | Stretch 3 only |
 
 ## When a check fails
 
 | check | the usual cause |
 |---|---|
-| 2.01 | a job renamed or given a `name:`; a scanner job no longer calling its course action; `ci.yml` limited to some branches |
-| 2.02 | the `ITSM-TODO` step still there |
-| 2.03 | an action pinned by tag (`@v4`) instead of a commit SHA; `${{ github.event... }}` inside `run:`; no top-level `permissions:` |
-| 2.04 | a bare ID; the reason on the same line instead of above it; an expiry more than 90 days ahead, or already passed |
-| 2.05 | the canary branch edited, rebased or created from a commit that is not on `main`; `lab5-canary/` committed to `main` |
-| 2.06 | `main` was red when you created the canary (a new CVE since your last green run: fix it, recreate the canary); the run of M did not finish |
-| 2.07 | a gate that does not look at the set: `lab5-canary` skipped, the canary's CVEs ignored, a secret allow-listed |
-| 2.08 | the submitted commit has no finished run, or its `build-test` failed |
-| 3.01 | the digest not in lower case, or of another repository; a tag instead of a digest |
-| 3.02 | the package is still private |
-| 3.03 | the image job ran on a branch, not on `main`; the attestation steps skipped |
-| 4.02 | a column missing or renamed; a Decision outside the four; `## Bake-off` too short |
-| 4.03 | an ignore without its row; a rule the scanners report on your own code without a row (grader) |
-| 5.01 | classes not from the course table; a path compared before the set root is found; FPs counted per result instead of once per identical result; F1 from precision and recall rounded first |
-| 5.02 | a SARIF file reformatted, renamed or re-saved by an editor; a scanner missing; SARIF from another run than the canary's |
-| 5.03 | labels copied from someone else's issue, or edited |
-| 5.04 | `bakeoff.json` computed before the last change to `bakeoff.py` |
+| 1.01 | a bind mount (`./x:/y`) for the Caddyfile or `prometheus.yml` - use `configs: content:`; a port without a `${VAR:-default}` |
+| 1.03 | something added to one svcdesk service and not the other (put it in `x-svcdesk`); `SVCDESK_V2_SEED` set |
+| 1.05 | the `track` label on `instance`, or missing; a ladder without the baseline's threshold |
+| 2.02 | `lab3: student` with no accepted Lab 3 submission, or a threshold above 1 s |
+| 2.03 | an objective rounded (0.995 is not 0.99); a burn rate that puts a threshold above 20 % |
+| 3.01 | a `read` or a prompt; a crash under `set -e` (exit 1); the script outliving your `timeout` and the 180 s kill |
+| 3.02 | an exit status that says one thing while Caddy's weights say another; weights `0 0` at the end |
+| 3.03 | the honest candidate rolled back (trap 5 or 6); the hang promoted (trap 2) |
+| 3.04 | no step between 1 and 60 %, or a step too short to fill three 5 s buckets |
+| 3.05 | a first step near 20 % with a slow reaction; a `[5m]` window (trap 4); `edge` recreated or `0 0` during the run |
+| 3.06 | queries against another Prometheus than `PROMETHEUS_URL`; a scrape configuration without both tracks |
+| 3.07 | a candidate started outside compose or with an `environment:` of its own |
+| 4.01, 4.02 | `TODO` left in `change_type` or `risk`; an action without its autonomy; a record naming another outcome than the runner saw |
+| 4.03 | `changes/` not committed, from different runs, or missing a slot |
 
 ## Submission, receipts and attempts
 
 Same path as before; every command runs in your repository root.
 
-1. **Implement**, running `./itsmlab.sh verify 5` as often as you like. Tier A runs are unlimited and never count.
-2. **Commit and push**: `git add -A && git commit -m "Lab 5 attempt 1" && git push origin main`.
-3. **Wait for the `ci.yml` run of that commit to finish** (2.08 reads it), then **verify the committed tree**:
-   `./itsmlab.sh verify 5` exits 0 and its `commit` line does not say `(dirty)`. While a `ci.yml` run that 2.06-2.08
-   need is still queued or in progress, those checks are `error` locally, so Core does not pass yet; in `tier-a`,
-   which runs beside `ci.yml` on the same push and usually finishes first, they are `skip` - a green `tier-a` with
-   those skips has not judged your pipeline. Re-run `tier-a`, or verify locally, once `ci.yml` has finished.
-4. **Tag and push the tag**: `git tag -a lab5/v1 -m "Lab 5 attempt 1"` and `git push origin lab5/v1`.
-5. **Submission receipt**: `./itsmlab.sh submit 5 --kind submission --tag lab5/v1`. Open the URL, submit the issue.
-6. Three attempts. Attempt 1 is due Sunday 15 November 2026, 23:59:59 (Europe/Warsaw); that deadline is advisory - a
+1. **Implement**, running `./itsmlab.sh verify 6` as often as you like. Tier A runs are unlimited and never count.
+2. **Commit and push**: `git add -A && git commit -m "Lab 6 attempt 1" && git push origin main`.
+3. **Verify the committed tree**: `./itsmlab.sh verify 6` exits 0 and its `commit` line does not say `(dirty)`.
+4. **Tag and push the tag**: `git tag -a lab6/v1 -m "Lab 6 attempt 1"` and `git push origin lab6/v1`. Tier B grades
+   the tag's files, never your working directory.
+5. **Submission receipt**: `./itsmlab.sh submit 6 --kind submission --tag lab6/v1`. Open the URL, submit the issue.
+6. Three attempts. Attempt 1 is due Sunday 29 November 2026, 23:59:59 (Europe/Warsaw); that deadline is advisory - a
    receipt after it is marked `after_attempt1_due` and still counts. Attempts 2 and 3 are the correction window and close
-   **Saturday 28 November 2026 at 08:00:00 Europe/Warsaw**, on the morning of session 6; a receipt after that instant is
-   `late` and still counts, with 10 % off its points if it arrives before the lecture of session 7 (Saturday 12 December
-   2026, 13:30) and 50 % off after that. The best attempt counts, after its penalty.
-7. The grade arrives as a comment `itsmlab grade` on the submission's issue. No comment after an hour: ask on the forum
-   with the issue number.
+   **Saturday 12 December 2026 at 08:00:00 Europe/Warsaw**, on the morning of session 7; a receipt after that instant is
+   `late` and still counts, with 10 % off its points if it arrives before the lecture of session 8 (Saturday 16 January
+   2027, 13:30) and 50 % off after that. The best attempt counts, after its penalty.
+7. The grade arrives as a comment `itsmlab grade` on the submission's issue, within about half an hour: the grader
+   runs your four releases. No comment after an hour: ask on the forum with the issue number.
 
-A later attempt keeps your bake-off: the SARIF receipt and the labels stay valid for attempts 2 and 3. Fix
-`bakeoff.py`, `bakeoff.json` or `TRIAGE.md` and resubmit; never change the files under `bakeoff/sarif/`.
-
-## What the grader does that the checker cannot
-
-It reads GitHub with its own token: the runs of M, of the canary and of your submitted commit (2.06 to 2.08), the
-package and its attestations, which it verifies with `gh attestation verify` (3.04), and the attestation of every
-SARIF file (5.02). It recomputes your matrix from the receipted SARIF and your revealed labels with its own
-implementation of CI-SPEC.md section 3 (5.05), runs your `bakeoff.py` - in a container without network - on labelled
-inputs of its own (5.06), and runs your mutation tests against the 40 withheld mutants (Stretch 1). Locally those
-checks show as `skip`. Its messages name the rule and the cell, never an expected value, and the run ids it saw stay in
-your grade after GitHub deletes the runs.
+Each attempt is graded on fresh candidates (see "What the grader does"): a second attempt is not a second try at the
+same assignment.
 
 ## The AI-disclosure header
 
 Every file the `ai-disclosure` advisory covers (the end of [CHECKS.md](CHECKS.md)) carries in its first ten lines a
-comment matching `ai-generated: <0-100>% - <one line on how>`. For Lab 5 that adds `TRIAGE.md`, `bakeoff.py`,
-`mutation/*.py`, `semgrep/rules.yml` and `.github/workflows/ci.yml` to the earlier labs' list:
+comment matching `ai-generated: <0-100>% - <one line on how>`. For Lab 6 that adds `deploy.sh`,
+`deploy.config.yaml`, every file under `release/` and `BLAST-RADIUS.md` to the earlier labs' list:
 
-    # ai-generated: 60% - Claude Code wrote the SARIF parsing, I wrote the matching and the tests   (Python, YAML)
-    <!-- ai-generated: 0% - my own triage -->                                                      (Markdown)
+    # ai-generated: 40% - an assistant wrote the jq and the record helper, I wrote the gate        (bash, YAML)
+    <!-- ai-generated: 0% - my own reasoning -->                                                   (Markdown)
 
-In `TRIAGE.md` the front matter comes first: put the header on the line after its closing `---`, as the template does.
-SARIF files, `labels.json`, `bakeoff.json` and `bakeoff/transcript.md` are machine output and carry none.
+The templates' lines read `ai-generated: ??% - TODO ...` and are flagged until you replace `??` with a number; the
+templates are the course's, so say what you added. In `BLAST-RADIUS.md` with Stretch 4's front matter, the front
+matter comes first and the header goes on the line after its closing `---`. The records, `run.log` and `run.json` are
+machine output and carry none.
 
 ## Style of the written artifacts
 
-`TRIAGE.md` is read by the lecturer (after an AI pre-screen, see the disclosure line above). A good row says what the
-finding is, where it is, and what you did - "fixed: base image pinned to the 2026-11-12 digest; 14 of 17 fixed CVEs
-gone, the other 3 fixed by `apt-get upgrade`" beats "fixed". A good `## Bake-off` puts numbers next to claims, says
-which cells surprised you and why, and keeps Lecture 5's two cautions in view: every reviewer is a detector with a
-precision and a recall, and seeded defects flatter every detector.
+`BLAST-RADIUS.md` and the prose of your records are read by the lecturer (after an AI pre-screen, see the
+disclosure line above) and graded on whether you can defend your numbers, not on whether you can restate the rules.
+A good `## Gate` puts the arithmetic next to each claim - "at weight 10 a step sees 180 searches; our floor is 0.2 %
+slow, our threshold 5 %, and a candidate at 30 % crosses it by the 20th search" beats "the thresholds are
+reasonable". A good `## Blast radius` compares each measured run with what `c + R x w x q x D` predicted and says
+where the difference came from. A good `## Change classification` takes a position - standard or not, and which
+action sits where on the autonomy ladder - and says what evidence would change it.

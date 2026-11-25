@@ -1,0 +1,23 @@
+16:56:54 candidate itsmlab.local/lab6-candidate:8fbae48cd981, stable ghcr.io/swasik/svcdesk-v2-seeded:2.0.0, strategy canary
+16:56:54 config: SLO window 30d; availability 0.99 (max burn 10, threshold 0.1); latency 0.95 under 0.25s (max burn 2, threshold 0.1); min_requests 140; interval 5s; timeout 170s; steps 10 50 % for 40 20 s; shadow=nginx (150 reqs)
+16:56:54 Prometheus http://prometheus:9090; Caddy admin http://edge:2019
+16:56:54 weights now 100 0 0
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Recreate 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Recreated 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Starting 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Started 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Waiting 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Healthy 
+16:56:56 svcdesk-canary runs itsmlab.local/lab6-candidate:8fbae48cd981
+16:56:56 action [closed-loop] start svcdesk-canary with candidate image at weight 0
+16:56:56 weights now 0 0 100
+16:56:56 action [closed-loop] set weights 0/0/100 for shadow
+16:57:01 action [read-only] read canary SLIs in shadow (tot=44, 5xx=0, slow=5, delta=44)
+16:57:01 shadow [5s/10s]: build_ready=1 total_canary=44 step_tot=44/150 5xx=0 slow=5 delta=44
+16:57:06 action [read-only] read canary SLIs in shadow (tot=246, 5xx=0, slow=91, delta=202)
+16:57:06 shadow [10s/10s]: build_ready=1 total_canary=246 step_tot=246/150 5xx=0 slow=91 delta=202
+16:57:06 weights now 100 0 0
+16:57:06 action [closed-loop] set weights 100/0/0 (roll back: latency threshold exceeded in shadow)
+./deploy.sh: line 227: R-19: command not found
+16:57:06 record: /tmp/itsmlab6-id1ujab8/run-3-rc.3/record/CHANGE.md
+16:57:06 outcome: rolled-back - latency gate failed in shadow: 91 of 246 canary searches exceeded 0.25s (share 0.3699186992 > threshold 0.1) (12 s)

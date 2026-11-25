@@ -1,0 +1,21 @@
+16:58:04 candidate itsmlab.local/lab6-candidate:fae5e08f73d8, stable ghcr.io/swasik/svcdesk-v2-seeded:2.0.0, strategy canary
+16:58:04 config: SLO window 30d; availability 0.99 (max burn 10, threshold 0.1); latency 0.95 under 0.25s (max burn 2, threshold 0.1); min_requests 140; interval 5s; timeout 170s; steps 10 50 % for 40 20 s; shadow=nginx (150 reqs)
+16:58:04 Prometheus http://prometheus:9090; Caddy admin http://edge:2019
+16:58:04 weights now 100 0 0
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Recreate 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Recreated 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Starting 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Started 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Waiting 
+ Container itsmlab6-0c9a453f-svcdesk-canary-1 Healthy 
+16:58:05 svcdesk-canary runs itsmlab.local/lab6-candidate:fae5e08f73d8
+16:58:05 action [closed-loop] start svcdesk-canary with candidate image at weight 0
+16:58:05 weights now 0 0 100
+16:58:05 action [closed-loop] set weights 0/0/100 for shadow
+16:58:10 action [read-only] read canary SLIs in shadow (tot=115, 5xx=47, slow=0, delta=115)
+16:58:10 shadow [5s/10s]: build_ready=1 total_canary=115 step_tot=115/150 5xx=47 slow=0 delta=115
+16:58:10 weights now 100 0 0
+16:58:10 action [closed-loop] set weights 100/0/0 (roll back: availability threshold exceeded in shadow)
+./deploy.sh: line 227: R-19: command not found
+16:58:10 record: /tmp/itsmlab6-id1ujab8/run-4-rc.4/record/CHANGE.md
+16:58:10 outcome: rolled-back - availability gate failed in shadow: 47 of 115 canary searches returned 5xx (share 0.4086956522 > threshold 0.1) (7 s)

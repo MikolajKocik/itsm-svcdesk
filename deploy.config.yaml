@@ -1,0 +1,17 @@
+# ai-generated: 50% - configured for student Lab 3 SLO baseline (0.99 availability, 0.95 latency <= 0.25s) and Stretch 1 nginx shadow
+lab6_deploy:
+  slo:
+    window: 30d
+    availability: {objective: 0.99}
+    latency: {objective: 0.95, threshold_seconds: 0.25}
+  gate:
+    availability: {max_burn_rate: 10}
+    latency: {max_burn_rate: 2}
+    min_requests: 140
+    interval: 5s
+  steps:
+    - {weight: 10, min_duration: 40s}
+    - {weight: 50, min_duration: 20s}
+  timeout: 170s
+  shadow: {tool: nginx, min_requests: 150}
+  flag: null
