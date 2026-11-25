@@ -1,6 +1,6 @@
 ---
 lab6_blast_radius:
-  postmortem_action: {bug: ITSM-45, commit: a03c51ff084b1ca0b6d2532f0318bfade2d0ffd5}
+  postmortem_action: {bug: ITSM-45, commit: 47cf376d51830ed577bdc30bcf8d32c4d19baa21}
 ---
 <!-- ai-generated: 60% - blast radius arithmetic and gate defense drafted with Gemini from practice run measurements -->
 # Blast radius
