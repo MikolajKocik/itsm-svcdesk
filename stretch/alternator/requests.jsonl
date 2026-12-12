@@ -1,0 +1,7 @@
+{"target":"DynamoDB_20120810.CreateTable","body":{"TableName":"svcdesk_ticket_notes","BillingMode":"PAY_PER_REQUEST","AttributeDefinitions":[{"AttributeName":"ticket_id","AttributeType":"S"},{"AttributeName":"seq","AttributeType":"N"}],"KeySchema":[{"AttributeName":"ticket_id","KeyType":"HASH"},{"AttributeName":"seq","KeyType":"RANGE"}]}}
+{"target":"DynamoDB_20120810.PutItem","body":{"TableName":"svcdesk_ticket_notes","Item":{"ticket_id":{"S":"INC-101"},"seq":{"N":"1"},"author":{"S":"oncall"},"note":{"S":"Investigating elevated 5xx on /kb/search"}}}}
+{"target":"DynamoDB_20120810.PutItem","body":{"TableName":"svcdesk_ticket_notes","Item":{"ticket_id":{"S":"INC-101"},"seq":{"N":"2"},"author":{"S":"oncall"},"note":{"S":"Mitigated by rolling back canary weights to 100/0"}}}}
+{"target":"DynamoDB_20120810.PutItem","body":{"TableName":"svcdesk_ticket_notes","Item":{"ticket_id":{"S":"INC-101"},"seq":{"N":"1"},"author":{"S":"duplicate"},"note":{"S":"Should fail conditional check"}},"ConditionExpression":"attribute_not_exists(ticket_id)"}}
+{"target":"DynamoDB_20120810.GetItem","body":{"TableName":"svcdesk_ticket_notes","Key":{"ticket_id":{"S":"INC-101"},"seq":{"N":"2"}},"ConsistentRead":true}}
+{"target":"DynamoDB_20120810.Query","body":{"TableName":"svcdesk_ticket_notes","KeyConditionExpression":"ticket_id = :t","ExpressionAttributeValues":{":t":{"S":"INC-101"}},"ConsistentRead":true}}
+{"target":"DynamoDB_20120810.DeleteTable","body":{"TableName":"svcdesk_ticket_notes"}}

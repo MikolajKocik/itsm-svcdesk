@@ -1,353 +1,477 @@
-<!-- ai-generated: 100% - Claude Code (Opus 5.5) wrote this handout from the course's Lab 6 design; the lecturer reviews it -->
-# Lab 6 - A deploy that grades itself: a canary with a gate that must roll back
+<!-- ai-generated: 100% - Claude Code (Opus 5.5) wrote this handout from the course's Lab 7 design and ran its ring commands on 30 September 2026; the lecturer reviews it -->
+# Lab 7 - ScyllaDB: a ring on your laptop, and a partition key the database convicts you of
 
-Saturday 28 November 2026, 150 minutes, fully online. AI Assessment Scale level 3 (AI Collaboration). Peak container RAM
-about 0.5 GB on the Core path: Caddy, Prometheus, `kb-index`, two `svcdesk` builds and the checker with its traffic.
-The Stretch 3 cluster needs about 2 GB more.
+Saturday 12 December 2026, 150 minutes, fully online. AI Assessment Scale level 2-3 (AI Planning to AI
+Collaboration). Plan for about 3.5 GB of container RAM at peak: each node of a ring can grow towards the 1 GB that
+ScyllaDB gives itself (`--memory 1G`) over a long session (the course's worst case: about 2.9 GB for three nodes; a
+70-minute solution on Linux used about 1.1 GB), plus your `svcdesk`, the checker and, while it runs,
+`cassandra-stress` (about 0.5 GB).
+`itsmlab verify 7` brings up its own ring: stop yours first (`docker compose -f ring/compose.yml stop`).
 
 Disclosure: reasoning artifacts are pre-screened by an AI model; all grades are assigned by the lecturer.
 
 ## Goal
 
-`svcdesk` 2.0.0 is in production behind a Caddy reverse proxy, and four release candidates of 2.1.0 are waiting.
-The course built all five images. One candidate is honest; three are sabotaged - one answers errors, one is slow,
-and one stops answering while its health check stays green. You do not know which is which, and in your graded runs
-nobody does until the release is over.
+You run a three-node ScyllaDB ring on your laptop and model GitHub's public event stream **query-first**: two
+tables, `events_by_repo` and `events_by_actor`, each serving one published query without `ALLOW FILTERING`, and a
+third, `events_by_ticket`, for your own `svcdesk`'s ticket events from Lab 2.
 
-You write `deploy.sh`. It starts the candidate next to the stable build, moves a small share of the traffic to it
-through Caddy's admin API, reads **your own** Prometheus, and decides - promote or roll back - with nobody at the
-keyboard. Its thresholds are your Lab 3 SLOs, expressed as burn rates in `deploy.config.yaml`. Every run writes a
-change record, `CHANGE.md`: the change type, the risk, the rollback plan, and every action the script took with its
-place on the autonomy ladder. `BLAST-RADIUS.md` defends the numbers.
+**The database is the judge.** The course's `scylla.yaml` lowers ScyllaDB's large-data thresholds so that, after a
+flush, a partition of more than 1,000 rows is recorded in the node's `system.large_partitions`. The write succeeds;
+the database writes down the crime. The obvious schema - one partition per actor - is convicted every time, because
+one bot account, `github-actions[bot]`, writes about a sixth of all events. And a schema that passes on your slice
+is not therefore safe: the grader loads a slice you have not seen, inside published bounds, and reads the database's
+verdict itself.
 
-**The grade is the blast radius your gate allowed.** Not "did it roll back": a script that rolls back everything
-fails, and so does one that promotes everything. The grader releases all four candidates itself, sends its own
-traffic through your stack, and counts the requests that failed because of the release. Your gate must roll back the
-three bad candidates while at most 150 user requests fail in each run, and it must **promote the honest one**. The
-honest candidate is the hard part: it fails exactly as often as 2.0.0 does, because `kb-index` fails for everyone, and
-a gate that treats every 5xx as a verdict rolls it back.
+Four more things. Before you design anything, you ask an assistant for the schema and let the database confirm or
+refute its draft. You stop two of the three nodes and record what the database says - reads at `ONE` still served,
+reads at `QUORUM` refused at once, and a `CREATE TABLE` refused after a minute because Raft has no majority. You
+measure your own machine's p99 and maximum latency with `cassandra-stress` at a fixed rate. And `EVIDENCE.md`
+defends every number.
 
-Nothing you write down is believed. Your Prometheus is what your gate reads; the grade is read from the runner's
-own record of every request - its status, its latency from the instant it was scheduled, and which build answered
-it.
+Nothing you write down is believed. The grader brings up its own ring with the same configuration, applies your
+schema, loads a withheld slice, runs your queries, reads the large-data tables itself, reproduces the CAP answers
+with your query, and replays the AI draft.
 
-Read, in this order: [RELEASE-SPEC.md](RELEASE-SPEC.md) (the whole rulebook, R-01 to R-34, with a worked example of
-the gate), [CHECKS.md](CHECKS.md) (every check the checker runs), and the templates listed in [README.md](README.md).
-`./itsmlab.sh checks 6` (Windows: `.\itsmlab.ps1 checks 6`) prints the same catalogue from the checker itself; it runs
-nothing, so it is safe at any point. The course [README](../README.md) explains the checker, the receipts and the
-deadlines.
+Read, in this order: [DATA-SPEC.md](DATA-SPEC.md) (the whole rulebook, D-01 to D-24, with a worked example of the
+bucket arithmetic), [CHECKS.md](CHECKS.md) (every check the checker runs), and the templates listed in
+[README.md](README.md). `./itsmlab.sh checks 7` (Windows: `.\itsmlab.ps1 checks 7`) prints the same catalogue from
+the checker itself; it runs nothing, so it is safe at any point. The course [README](../README.md) explains the
+checker, the receipts and the deadlines.
 
 ## Before the lab
 
-Do this at home, in the week before 28 November.
+Do this at home, in the week before 12 December.
 
 1. **The checker**: `docker pull ghcr.io/swasik/itsmlab:2026`, then `./itsmlab.sh --version` (Windows:
-   `.\itsmlab.ps1 --version`) must print `itsmlab 0.8.6` or newer (the image published on 12 October 2026): before 0.8.4 Stretch 4
-   took a placeholder Bug id, before 0.8.3 the image does not recognise the published `svcdesk-v2-seeded` images, so it cannot say which candidates were bad, and before 0.8.0 it
-   does not know Lab 6 nor carry the tools your script runs with (`curl`, `jq`, `yq`).
-2. **The images** (about 600 MB on disk, most of it Prometheus):
+   `.\itsmlab.ps1 --version`) must print `itsmlab 0.8.8` or newer (the image published on 11 December 2026, which runs ScyllaDB 2026.4.1): before 0.8.4 `guardrails 7` does
+   not read materialized views (Stretch 3), and before 0.8.0 the image does not know Lab 7 nor carry the ScyllaDB driver.
+2. **The images** (about 1.5 GB on disk):
 
-       docker pull ghcr.io/swasik/svcdesk-v2-seeded:2.0.0
-       docker pull ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.1
-       docker pull ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.2
-       docker pull ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.3
-       docker pull ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.4
-       docker pull ghcr.io/swasik/seeded-toxic:2026
-       docker pull caddy:2.11.4
-       docker pull prom/prometheus:v3.15.0
-       docker pull nginx:1.30.5-alpine                    # Stretch 1 only
-       docker pull ghcr.io/open-feature/flagd:v0.17.0     # Stretch 2 only
+       docker pull scylladb/scylla:2026.4.1@sha256:2357101250d9192826ed0dd0b97808e20264bd85074481dd5f8e617ee2a1638a
+       docker pull scylladb/cassandra-stress:3.21.1
+       docker pull scylladb/vector-store:1.11.0         # Stretch 1 only
 
-   The checker tells which build of `svcdesk-v2-seeded` it met: `verify 6` prints "practice table: course key"
-   above its runs, and that is right. If it says "test key", or `release 6` prints a WARNING about the course's TEST
-   builds, your machine holds an old local build under these names: pull the five `svcdesk-v2-seeded` images again
-   and rerun.
+   Pull ScyllaDB by the digest, as above, not by `:2026.4` or `:latest` (trap 1). The pin moved from 2026.3.2 to
+   2026.4.1 on 11 December 2026; a ring you already built on 2026.3.2 still passes L7-CORE-1.01, but change the
+   image line of your `ring/compose.yml` to the one above when you can - the checker and the grader run 2026.4.1.
+3. **The practice slice**, from your repository root: `./itsmlab.sh slice 7`. It downloads GH Archive's hour
+   `2025-01-15-15` (about 128 MB), checks its SHA-256, trims the window 15:00-15:15 and writes
+   `data/practice.jsonl.gz`, then prints both SHA-256s; they must be DATA-SPEC.md's (section 9). The course template's
+   `.gitignore` already ignores `data/`: never commit it (see "Where the data comes from").
+4. **Memory.** `--memory 1G` is the memory ScyllaDB gives itself on each node, not a Docker limit, and a node keeps
+   what it takes: three nodes can reach about 2.9 GB in a long session (often less: about 1.1 GB after all the Core
+   steps on Linux). Stop your own ring before `itsmlab verify 7`, which runs its own. On Docker Desktop (macOS,
+   Windows), give its virtual machine at least 5 GB (Settings, Resources).
+5. **Your `svcdesk`**: `GET /dora/ticket-events` answers Lab 2's contract
+   ([lab2/METRIC-SPEC.md](../lab2/METRIC-SPEC.md) section 7); `CORE-3` reads it. See the next section if it does not.
 
-3. **Your Lab 3 baseline.** Open the `slo.md` of your accepted Lab 3 submission and decide now whether Lab 6 builds
-   on it (`lab3: student`) or on the course's [checkpoint/slo.md](checkpoint/slo.md) (`lab3: checkpoint`); see "If
-   you have not finished Lab 3" below. Two things rule yours out: a latency threshold above 1 s, and an objective
-   your own `kb-index` does not let 2.0.0 meet.
-4. **Optional, to run `deploy.sh` by hand**: bash 4 or newer, `curl`, `jq` and `yq` v4 (mikefarah's,
-   https://github.com/mikefarah/yq - not the Python `yq`). Linux and WSL: your package manager's `jq` and the `yq`
-   release binary; macOS: `brew install bash jq yq` (macOS's own bash is 3.2). Without them, `./itsmlab.sh release 6`
-   runs your script in the checker image, which has all of them; every step below says how.
+## If you have not finished Lab 2 (or a later lab)
 
-## If you have not finished Lab 3 (or Lab 4, or Lab 5)
+Lab 7 reads one thing from your earlier labs: Lab 2's `GET /dora/ticket-events`, from your own running `svcdesk`.
+The checker builds your service from your Lab 7 tag, creates tickets, drives one through its lifecycle, and reads
+the stream. If your endpoint is missing or does not answer Lab 2's contract, implement it now - the contract is
+[lab2/METRIC-SPEC.md](../lab2/METRIC-SPEC.md) section 7, and it is graded here from your Lab 7 tag, not from your Lab 2 submission. Nothing in
+Lab 7 reads Labs 3 to 6, and nothing reads `baselines:` in `itsmlab.yaml`.
 
-Lab 6 does not deploy your own `svcdesk`: every track runs a course image, so that the honest candidate is the
-stable build byte for byte but for its version. What it takes from your earlier labs is small:
-
-- **Lab 3's `slo.md`** (Core): its window, its two objectives and its latency threshold become your gate's
-  thresholds (R-08, R-09). With `baselines: {lab3: student}` the grader reads it at the commit of your accepted Lab 3
-  submission - editing it now changes what your local checker reads, not what the grader reads. If you have no
-  accepted Lab 3 submission, or its threshold is above 1 s, or its objectives sit on your `kb-index`'s own failure
-  rate, declare `lab3: checkpoint`: the course's SLO ships in this folder, and it is a path, not a penalty.
-- **Lab 4's postmortem** (Stretch 4 only): `baselines: {lab4: student}` reads your accepted Lab 4 submission's
-  `postmortem.md`, `{lab4: checkpoint}` the course's [checkpoint/postmortem.md](checkpoint/postmortem.md).
-- **Your ladder and your login**: the `SVCDESK_BUCKETS` of your Lab 3 service and the `SEEDED_TOXIC_LOGIN` of your
-  `kb-index`, copied into `release/compose.yml`. With `lab3: checkpoint` the template's ladder already holds its 0.3 s.
-
-Nothing reads Lab 5. Lab 5's correction window closes on Saturday 28 November 2026 at 08:00:00 Europe/Warsaw, on
-the morning of this session; keep your Lab 5 files as they are.
+Lab 6's correction window closes on Saturday 12 December 2026 at 08:00:00 Europe/Warsaw, on the morning of this session;
+keep your Lab 6 files as they are.
 
 ## Before you start
 
-1. In `itsmlab.yaml`, set `lab: 6` and your baselines, for example `baselines: {lab3: checkpoint, lab4: student}`.
-   Check that `login:` is your GitHub login (or absent: the owner of `repository:` is then used).
-2. **Copy the templates** into your repository root, `<lab6>` being the path of this folder:
+1. In `itsmlab.yaml`, set `lab: 7`.
+2. **Copy the templates** into your repository root, `<lab7>` being the path of this folder:
 
-       mkdir -p release
-       cp <lab6>/release/compose.yml release/compose.yml
-       cp <lab6>/deploy-skeleton.sh deploy.sh && chmod +x deploy.sh
-       cp <lab6>/deploy.config.example.yaml deploy.config.yaml
-       cp <lab6>/BLAST-RADIUS-template.md BLAST-RADIUS.md
+       mkdir -p ring scylla db
+       cp <lab7>/ring/compose.yml ring/compose.yml
+       cp <lab7>/scylla/scylla.yaml scylla/scylla.yaml
+       cp <lab7>/db/instructor-hot-partition.cql db/instructor-hot-partition.cql
+       cp <lab7>/db/model.example.yaml db/model.yaml
+       cp <lab7>/EVIDENCE-template.md EVIDENCE.md
        # Windows PowerShell:
-       New-Item -ItemType Directory -Force release
-       Copy-Item <lab6>\release\compose.yml release\compose.yml
-       Copy-Item <lab6>\deploy-skeleton.sh deploy.sh
-       Copy-Item <lab6>\deploy.config.example.yaml deploy.config.yaml
-       Copy-Item <lab6>\BLAST-RADIUS-template.md BLAST-RADIUS.md
-       # and once, after your first `git add`, so that git records deploy.sh as executable:
-       git update-index --chmod=+x deploy.sh
+       New-Item -ItemType Directory -Force ring, scylla, db
+       Copy-Item <lab7>\ring\compose.yml ring\compose.yml
+       Copy-Item <lab7>\scylla\scylla.yaml scylla\scylla.yaml
+       Copy-Item <lab7>\db\instructor-hot-partition.cql db\instructor-hot-partition.cql
+       Copy-Item <lab7>\db\model.example.yaml db\model.yaml
+       Copy-Item <lab7>\EVIDENCE-template.md EVIDENCE.md
 
-3. In `release/compose.yml`, the two lines marked `yours`: your GitHub login in `SEEDED_TOXIC_LOGIN`, and your Lab 3
-   ladder in `SVCDESK_BUCKETS` (it must contain your baseline's latency threshold, R-05).
-
-Keep `deploy.sh` with LF line endings (the course template's `.gitattributes` does it): a `\r` at the end of a line
-breaks bash in the checker image.
+3. **Check `scylla/scylla.yaml`**: `sha256sum scylla/scylla.yaml` (macOS: `shasum -a 256 scylla/scylla.yaml`;
+   PowerShell: `Get-FileHash scylla\scylla.yaml`) must print
+   `5806b13274cf2500f400e389d3280996e4797d7a83131a08925d5a6522f92766` (PowerShell prints it in capitals). A
+   different value is almost always line endings: a Windows checkout or an editor that turned LF into CRLF. Copy it
+   again from the package; the course template's `.gitattributes` keeps it LF in your repository from then on.
 
 ## Minute budget
 
-Core items sum to 110 minutes; the remaining 40 are slack. `itsmlab verify 6` takes about ten minutes (four runs of
-two to three minutes): start it, then write while it runs.
+Core items sum to 110 minutes; the remaining 40 are slack. `itsmlab verify 7` takes about four minutes: start it,
+then write while it runs.
 
 | # | Core item | minutes | at |
 |---|---|---|---|
-| 1 | The template stack up; `./itsmlab.sh traffic 6`; release a candidate by hand with `curl` to the admin API and watch the table | 10 | 10 |
-| 2 | `deploy.config.yaml` from the baseline `slo.md`: burn rates, steps; the track queries in Prometheus's UI | 15 | 25 |
-| 3 | `deploy.sh`: the canary, the weights, the gate loop (thresholds, minimum requests, the empty-data case), promote and roll back | 40 | 65 |
-| 4 | The record: change type, risk, rollback plan, every action with its autonomy class | 15 | 80 |
-| 5 | `./itsmlab.sh verify 6 --save` (about 10 minutes, while writing) and fixes | 20 | 100 |
-| 6 | `BLAST-RADIUS.md`; commit, tag, submit | 10 | 110 |
+| 1 | The ring up, `nodetool status`, `./itsmlab.sh slice 7` | 10 | 10 |
+| 2 | The prompt to an assistant, `db/ai-model-proposal.cql`, `./itsmlab.sh load 7`, `./itsmlab.sh guardrails 7`: the verdict | 15 | 25 |
+| 3 | The instructor schema convicted on your ring (`## Guardrails`) | 10 | 35 |
+| 4 | Your model: the queries first, keys and buckets against D-05, `db/schema.cql` and `db/model.yaml`, load, check | 25 | 60 |
+| 5 | `events_by_ticket` from your `svcdesk` | 10 | 70 |
+| 6 | CAP: stop two nodes, the three answers, start them, `## CAP` | 15 | 85 |
+| 7 | `cassandra-stress` at a fixed rate, `## Stress` | 10 | 95 |
+| 8 | `./itsmlab.sh verify 7`, `EVIDENCE.md`'s prose, submit | 15 | 110 |
 | | slack | 40 | 150 |
 
-Item 3 is the one that overruns. If it has taken 40 minutes and your gate still decides nothing, run
-`./itsmlab.sh release 6 <slot>` on one candidate and read the timeline it prints before you change anything else.
+Item 4 is the one that overruns. Write the three queries before any `CREATE TABLE`, and do the arithmetic of
+DATA-SPEC.md section 8 on paper before you load anything: a partition key cannot be altered, and every change means
+dropping the keyspace and loading again.
 
 ## Step by step
 
 Every `./itsmlab.sh` below is `.\itsmlab.ps1` on Windows PowerShell. `dc` stands for
-`docker compose -f release/compose.yml`.
+`docker compose -f ring/compose.yml`, run from your repository root; to type it as written, define it once per
+terminal - bash and zsh: `dc() { docker compose -f ring/compose.yml "$@"; }`, PowerShell:
+`function dc { docker compose -f ring/compose.yml @args }`.
 
-### 1. The stack, the traffic, and a release by hand (R-01 to R-06, R-17)
+### 1. The ring (D-01 to D-03)
 
-    docker compose -f release/compose.yml up -d --wait           # Caddy on localhost:8080, Prometheus on :9090
-    curl -i "http://localhost:8080/kb/search?q=itsmlab"          # 200, and X-Svcdesk-Build: 2.0.0+...
+    docker compose -f ring/compose.yml up -d --wait       # about 20 s on the course's machine; allow two minutes
+    docker compose -f ring/compose.yml exec n1 nodetool status
 
-(Windows: `curl.exe`. Ports taken? `RELEASE_PORT=18080 PROMETHEUS_PORT=19090` in front of the `up`, or `$env:` in
-PowerShell.) In a second terminal start the course's traffic - 40 searches a second, exactly what the grader sends -
-and leave it running:
+`nodetool status` must list three lines beginning with `UN` (Up, Normal) - `172.28.70.11`, `.12` and `.13`.
+`up --wait` returns when every node answers CQL; if a line still shows `UJ` (joining), ask again a few seconds
+later. The note at the end of the output ("effective ownership information is meaningless") is harmless. If
+172.28.70.0/24 is taken on your machine (a VPN often is), `export RING_NET=172.28.71` (PowerShell:
+`$env:RING_NET="172.28.71"`) before `up` moves the whole ring; the template's comments say more.
 
-    ./itsmlab.sh traffic 6                  # until Ctrl-C; --duration <seconds> to stop by itself, --url elsewhere
+Three commands you will use all afternoon:
 
-Every 5 seconds it prints a row: the candidate's share of the answers and the failures by kind (a 5xx, a timeout,
-a transport error). Now release a candidate by hand, as `deploy.sh` will. Put it into the canary (it gets no traffic
-yet: its weight is 0), wait until it answers - weight on a container still booting turns into 5xx in the table, as
-the skeleton's `start_canary` knows - then give it 10 %:
+    dc exec n1 cqlsh                                          # a CQL shell on n1 (exit with `exit`)
+    dc exec -T n1 cqlsh < db/schema.cql                       # apply a CQL file
+    dc exec n1 cqlsh -e "DESCRIBE KEYSPACES"                  # one statement, then back to your shell
 
-    CANARY_IMAGE=ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.1 docker compose -f release/compose.yml up -d --wait --no-deps svcdesk-canary
-    dc exec -T edge sh -c 'until curl -fsS -o /dev/null http://svcdesk-canary:8080/health; do sleep 1; done'
-    dc exec -T edge curl -sS -X PATCH -H "Content-Type: application/json" -d "[90,10]" \
-      http://127.0.0.1:2019/config/apps/http/servers/srv0/routes/0/handle/0/load_balancing/selection_policy/weights
+(PowerShell has no `<`: `Get-Content db\schema.cql | docker compose -f ring/compose.yml exec -T n1 cqlsh`.) A
+`CREATE KEYSPACE` with replication factor 3 is answered with a warning, "Keyspace '...' is not RF-rack-valid": the
+ring has one rack, the keyspace is created, and nothing needs fixing.
 
-(PowerShell: `$env:CANARY_IMAGE="ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.1"` on its own line first, then the
-`docker compose` command without that prefix, and `Remove-Item Env:CANARY_IMAGE` afterwards; the `curl` on one line
-without `\`.) The admin API listens inside the stack only; `docker compose exec` runs `curl` inside
-`edge`, where it listens. Watch the table: about 4 searches a second now come from `2.1.0-rc.1`. Is it the honest
-one? Give it a minute. Then roll back - `-d "[100,0]"` - and watch the candidate's share fall to 0. Try `rc.2` to
-`rc.4` the same way if you have time; the checker will later tell you what each did in practice (step 3). Open
-Prometheus at http://localhost:9090 and find the canary: `http_server_request_duration_seconds_count{track="canary"}`.
+If you have not run it at home, `./itsmlab.sh slice 7` now.
 
-What you just did by hand - start, shift, watch, decide, shift back - is the whole of `deploy.sh`. The script does
-it faster than you, and without being asked.
+### 2. The AI draft, and the database's verdict on it (D-15, D-16)
 
-### 2. `deploy.config.yaml` (R-07 to R-11)
+Before you design anything:
 
-Copy the four numbers of your baseline `slo.md` into `slo:` exactly (window, the two objectives, the latency
-threshold), then choose a `max_burn_rate` for each SLI: the gate fails a step when the canary's bad share exceeds
-`max_burn_rate x (1 - objective)`. R-09 bounds it from both sides: at least your error budget (burn 1), at most a
-20 % bad share. Where in between is your decision, and `BLAST-RADIUS.md` defends it - RELEASE-SPEC.md section 8 works
-it through on the checkpoint SLO. Then the plan: the steps (the first at most 20 %), how long each lasts, how many
-canary searches a step needs before it may pass, how often the gate looks, and your own deadline.
+1. Open [ai/PROMPT.md](ai/PROMPT.md) and give the prompt to an assistant as it stands, in a new conversation, as its
+   first message.
+2. Its first answer is the draft. Save its CQL as `db/ai-model-proposal.cql`, **verbatim**: the statements and their
+   comments exactly as it wrote them (if it put them in a Markdown code block, what is inside the block), no header
+   of yours, nothing corrected. Prose it wrote around the CQL goes into `## AI draft`. Write down the tool, its model
+   and its version for `tool:` - a claim about ScyllaDB can be true of one version and false of the next.
+3. Apply it, load it, flush every node and read the large-data tables:
 
-In Prometheus's UI, turn your Lab 3 SLIs into the canary's: add `track="canary"` and shorten the window to fit a step.
-For example the canary's searches, and its failed ones, over the last 30 s:
+       dc exec -T n1 cqlsh < db/ai-model-proposal.cql
+       ./itsmlab.sh load 7 --keyspace-from db/ai-model-proposal.cql
+       ./itsmlab.sh guardrails 7 --keyspace <the draft's keyspace>
 
-    sum(increase(http_server_request_duration_seconds_count{job="svcdesk", track="canary", http_route="/kb/search"}[30s]))
-    sum(increase(http_server_request_duration_seconds_count{job="svcdesk", track="canary", http_route="/kb/search", http_response_status_code=~"5.."}[30s]))
+   `load 7` fills every table of the draft's keyspace from the practice slice, as the replay does (with its four
+   aliases), and names any table it cannot load, with the reason. `guardrails 7` flushes the three nodes and prints,
+   per node, what `system.large_partitions`, `large_rows` and `large_cells` hold for the keyspace's tables and
+   views. The file you give `load 7` must be inside your repository: the checker's container sees nothing else.
+4. The verdict is the database's (DATA-SPEC.md section 5): **refuted** if the ring refused a statement (for example
+   "SimpleStrategy doesn't support tablet replication"), if a table could not be loaded, or if a draft table (or a
+   view built on one) appears in any node's large-data tables; otherwise **confirmed**. Record it in the front matter, with the SHA-256s and one
+   line of `reason`, and the evidence in `## AI draft`.
+5. Drop the draft's keyspace before your own work, or your own `CREATE TABLE IF NOT EXISTS` later keeps the
+   draft's table without a word: `dc exec n1 cqlsh -e "DROP KEYSPACE IF EXISTS gh;"` (the draft's keyspace name;
+   `IF EXISTS` because the ring may have refused to create it).
 
-With 10 % of the traffic on a candidate, watch what these say for each of the four - and what they say about the
-one that stops answering. `./itsmlab.sh verify 6 --skip-runs` checks `deploy.config.yaml` against your baseline in
-seconds (L6-CORE-2).
+Both verdicts score the same. `verify 7` replays the draft on a fresh ring of its own and checks that your verdict
+is the database's (4.02).
 
-### 3. `deploy.sh` (R-12 to R-15)
+### 3. The instructor schema, convicted on your ring (D-14, D-17)
 
-[deploy-skeleton.sh](deploy-skeleton.sh), now your `deploy.sh`, has everything but the gate: the arguments, the
-environment of R-13 with defaults for running by hand, `deploy.config.yaml` read into variables, `set_weights`
-(which refuses `0 0`), `start_canary`, `prom_query` (which tells "no data" apart from a number), `record_action`,
-and `finish` (which writes the record and exits 0 or 3). Its last section, marked `TODO: your gate`, is a placeholder
-that rolls back every candidate: replace it. Read the skeleton's comments before you write.
+[db/instructor-hot-partition.cql](db/instructor-hot-partition.cql) is the course's hot-partition schema: keyspace
+`instructor`, one partition per repository and one per actor. Load the practice slice into it, and look at the
+large-data tables before and after the flush yourself - this is the whole mechanism of the lab:
 
-Two ways to run it:
+    dc exec -T n1 cqlsh < db/instructor-hot-partition.cql
+    ./itsmlab.sh load 7 --keyspace-from db/instructor-hot-partition.cql
+    dc exec n1 cqlsh -e "SELECT keyspace_name, table_name, partition_key, rows, partition_size FROM system.large_partitions WHERE keyspace_name = 'instructor' AND table_name = 'events_by_actor';"
+    dc exec n1 nodetool flush instructor
+    dc exec n2 nodetool flush instructor
+    dc exec n3 nodetool flush instructor
+    dc exec n1 cqlsh -e "SELECT keyspace_name, table_name, partition_key, rows, partition_size FROM system.large_partitions WHERE keyspace_name = 'instructor' AND table_name = 'events_by_actor';"
 
-- **By hand**, against the stack you started in step 1, with the traffic running in the other terminal:
-  `./deploy.sh ghcr.io/swasik/svcdesk-v2-seeded:2.1.0-rc.1 < /dev/null` - the `< /dev/null` gives it the stdin the
-  grader gives it. It reaches Prometheus on `localhost:9090` (`PROMETHEUS_PORT` if you moved it) and Caddy's admin
-  API through `docker compose exec`, and prints where it wrote its record. Between tries, put the weights back to
-  `[100,0]` (step 1's `PATCH`) if the last try promoted, then the stable build back into the canary:
-  `dc up -d --no-deps svcdesk-canary`.
-- **`./itsmlab.sh release 6 <slot>`**, slot 1 to 4 for `rc.1` to `rc.4`: one complete run exactly as the grader
-  does it (R-16) - a fresh stack, the warm-up, your script inside the checker image with stdin at end-of-file, the
-  bake - in two to three minutes. It prints the timeline (per 5 s: the candidate's share, failures by kind), the
-  blast radius and its parts, the end state, your exit status, and, because it is practice, which behaviour the slot
-  had. `--seed p01` to `--seed p16` are sixteen more practice assignments: a gate tuned to one of them fails another.
-  Stop your own stack first (`dc down -v`): the run starts its own. One run at a time per directory: a second
-  `release 6` or `verify 6` started there stops at once ("another itsmlab run is using this repository"), since two
-  would share one stack; a second clone has a stack of its own. Ctrl-C (or `docker stop -t 60` of the checker's
-  container) ends a run through its teardown. A run killed outright leaves its stack, which the next run from that
-  directory removes, and its candidate images: with no run going, `docker image rm $(docker image ls -q
-  itsmlab.local/lab6-candidate)` removes them.
+The first `SELECT` answers `(0 rows)`: the data is still in memory, and the records are written with an SSTable.
+The second lists `github-actions[bot]` with its row count, on `n1` - and the same `SELECT` on `n2` and `n3` lists it
+there too, because every node holds a replica and every node judges its own SSTables. Paste the second command and
+its output, as they came, into `## Guardrails` (D-17): the row count must be 10,792, the actor's events in the
+slice. The `partition_size` differs slightly from ring to ring (712,900 bytes on one, 713,133 on another), so the
+checker's bytes need not match yours; the row count does. `./itsmlab.sh guardrails 7 --keyspace instructor` prints the same for all three nodes and all three tables.
 
-The gate is a loop: set a weight, then every `interval` read the canary's two SLIs, and decide - fail the step, pass
-it, or keep waiting - until the last step passes (promote) or one fails, or your deadline comes (roll back). Before
-you write it, read the traps below: each one is a way a gate that looks right fails a run.
+Why `events_by_repo` is not in the output: the practice slice's largest repository has 521 events. D-05 allows a
+graded slice 1,500.
 
-### 4. The record (R-23 to R-27)
+### 4. Your model (D-07 to D-13)
 
-Set `CHANGE_TYPE`, `RISK` and `ROLLBACK_PLAN` in `deploy.sh`, call `record_action` for every action the script takes,
-with its autonomy class, and write the prose of `record_body`: why this change type, what the risk is and what
-bounds it. [CHANGE-template.md](CHANGE-template.md) shows a whole record. The question at its heart is the one
-Lecture 6 asked: an unattended release with an automatic gate - is that a **standard** change, pre-authorised
-because the procedure is well understood and its risk is bounded? If you say yes, your gate and your blast radius
-are the evidence; if you say no, say what a person approves, and when (nobody can approve during a run: R-24).
+Query-first means the order of the work:
 
-### 5. `./itsmlab.sh verify 6 --save` (R-26)
+1. **The queries.** The three questions are fixed (DATA-SPEC.md section 3): the events of one repository in a window
+   of at most 15 minutes, the same for one actor, and every event of one ticket. Write each as a `SELECT` with the
+   markers of D-09 before you write a table.
+2. **The keys.** For each query, the partition key the query's `WHERE` names in full, and the clustering columns
+   that let it restrict `created_at` to a range - no `ALLOW FILTERING`. Put `event_id` (for tickets, `at` and
+   `phase`) in the primary key, or two events of the same second overwrite each other (D-11).
+3. **The arithmetic** against D-05, not against the practice slice: 12,000 events of one actor and 1,500 of one
+   repository, against 1,000 rows. DATA-SPEC.md section 8 works it through; your `## Model` gives yours.
+4. **`db/schema.cql` and `db/model.yaml`**, the keyspace of D-03, the columns of D-06, the buckets of D-08.
 
-    ./itsmlab.sh verify 6 --save
+Then:
 
-Every check, including the four runs, rc.1 to rc.4 on the practice seed: about ten minutes. `--save` copies each
-run's record, the script's output and the runner's observation into `changes/<UTC stamp>-rc.<n>/`. Commit those four
-directories (six with Stretch 2: its two flag runs are saved too): they are your four practice runs (R-26), and
-`BLAST-RADIUS.md` quotes their numbers. If you run `--save` again after a fix, keep the directories of the run you
-quote and delete the older ones.
-`./itsmlab.sh verify 6 --skip-runs` does the static checks alone.
+    dc exec -T n1 cqlsh < db/schema.cql
+    ./itsmlab.sh load 7                  # the practice slice into events_by_repo and events_by_actor of db/model.yaml
+    ./itsmlab.sh guardrails 7            # every node flushed; nothing for your tables is the goal
+    ./itsmlab.sh verify 7 --skip-ring    # the static checks only (model.yaml, the queries, EVIDENCE.md): seconds;
+                                         # it ends `static checks PASS` (exit 0) or `static checks FAIL` (exit 1)
 
-### 6. `BLAST-RADIUS.md`, then submit
+Try a query by hand before the checker does. `cqlsh` cannot bind markers, so put values in their place - with 32
+buckets, for example:
 
-Start from [BLAST-RADIUS-template.md](BLAST-RADIUS-template.md): `## Gate`, `## Blast radius`, `## Change
-classification`, each at least 300 characters, with your numbers - the thresholds as burn rates, how many searches a
-step needs before the bad share is told from the floor, what your gate does with no data, and each practice run's
-measured blast radius (in its `run.json`) against `failures ~ c + R x w x q x D`. Then commit, verify, tag and submit
-(below).
+    B=$(seq 0 31 | paste -sd, -)                              # 0,1,...,31; PowerShell: $B = (0..31) -join ','
+    dc exec n1 cqlsh -e "SELECT event_id FROM gh.events_by_actor WHERE actor = 'github-actions[bot]' AND day = '2025-01-15' AND bucket IN ($B) AND created_at >= '2025-01-15 15:00:00+0000' AND created_at < '2025-01-15 15:00:02+0000';"
+
+(21 rows on the practice slice, for that two-second window.) To change a key, drop the keyspace
+(`dc exec n1 cqlsh -e "DROP KEYSPACE gh;"`), apply the schema again and load again: loading into a changed table
+over old SSTables judges the partitions in pieces (DATA-SPEC.md section 4.3, fact 5).
+
+### 5. `events_by_ticket` from your `svcdesk` (D-06, D-10, D-11)
+
+`ticket_events` is `SELECT at, phase FROM <keyspace>.events_by_ticket WHERE ticket_id = :ticket_id`: every event of
+one ticket, from Lab 2's stream. The columns are D-06's ticket columns; the key must keep a ticket's events apart
+(D-11). A ticket has at most four events, so the arithmetic is short - say why in `## Model`.
+
+Start your service as in Labs 1 to 6 (`docker compose up -d --build`, your root compose file), create a ticket and
+take it through acknowledged and resolved with your own API, and read the stream:
+
+    curl -s http://localhost:8080/dora/ticket-events         # Windows: curl.exe
+
+Load the stream into your ring's `events_by_ticket` with the same loader the checker uses, and run your query with a
+real `ticket_id`:
+
+    ./itsmlab.sh load 7 --tickets http://localhost:8080     # your svcdesk's port on this machine
+
+(The checker runs in a container, where `localhost` is itself: it finds the container that publishes that port and
+reaches it over that container's network.) The real test is `verify 7`: it builds and starts your `svcdesk`, creates tickets and drives one to
+`resolved`, reads `GET /dora/ticket-events`, loads the stream into `events_by_ticket`, runs `ticket_events` for each
+ticket, flushes and reads (3.01 to 3.03).
+
+### 6. CAP: two nodes stopped (D-18)
+
+Prepare first, with all three nodes up: your `actor_events` query with values in place of the markers (step 4), and
+a window of a few seconds, so that the answer fits on a screen. Use `github-actions[bot]` as the actor - a bot, not a
+person (see "Where the data comes from"). Then, in this order, and copy every command and its output as it came into
+`## CAP`:
+
+    B=$(seq 0 31 | paste -sd, -)       # 0 to your B-1; PowerShell: $B = (0..31) -join ','
+    Q="SELECT event_id FROM gh.events_by_actor WHERE actor = 'github-actions[bot]' AND day = '2025-01-15' AND bucket IN ($B) AND created_at >= '2025-01-15 15:00:00+0000' AND created_at < '2025-01-15 15:00:02+0000';"
+    dc stop n2 n3
+    dc exec n1 nodetool status                                    # UN for n1, DN for n2 and n3
+    dc exec n1 cqlsh -e "CONSISTENCY ONE; $Q"                     # rows
+    dc exec n1 cqlsh -e "CONSISTENCY QUORUM; $Q"                  # refused at once
+    dc exec n1 cqlsh --request-timeout=90 -e "CREATE TABLE gh.cap_probe (pk int PRIMARY KEY);"     # about 60 s - ONCE
+    dc start n2 n3
+    dc exec n1 nodetool status                                    # three UN within seconds
+
+(PowerShell: `$Q = "SELECT ... bucket IN ($B) ..."` on one line, then `"CONSISTENCY ONE; $Q"` works the same.)
+cqlsh prints its errors on stderr: if you capture the transcript into a file rather than copying it from the
+terminal, add `2>&1` to each command, or the refusals are missing from the file. With `2>&1` the QUORUM refusal
+may come before `Consistency level set to QUORUM.` (stderr is written at once, stdout later); the checker accepts
+either order.
+
+What the course's ring answered on 30 September 2026, in the order above:
+
+- `nodetool status`, a few seconds after the stop: `UN 172.28.70.11`, `DN 172.28.70.12`, `DN 172.28.70.13`.
+- At `ONE`: `Consistency level set to ONE.`, the event ids, `(21 rows)`.
+- At `QUORUM`, within a second: `NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host:
+  172.28.70.11:9042 datacenter1>: Unavailable('Error from server: code=1000 [Unavailable exception]
+  message="Cannot achieve consistency level for cl QUORUM. Requires 2, alive 1" ...`
+- The `CREATE TABLE`, after 60 s: `NoHostAvailable: ... <Error from server: code=0000 [Server error] message="group
+  [...] raft operation [read_barrier] timed out, there is no raft quorum, total voters count 3, alive voters count
+  1, dead voters [...]">`. The table was not created.
+- `start n2 n3`: three `UN` five seconds later, each node on its own address.
+
+**The `CREATE TABLE` runs once.** Without `--request-timeout`, cqlsh gives up after its default 10 s and prints
+`OperationTimedOut` - the client's words, not the database's, and not accepted. And the server does not cancel the
+request when the client gives up: it holds the node's schema lock and goes on waiting for its 60 s. A second
+`CREATE TABLE` in the meantime - a retry, or another terminal - queues behind it (the lecture's retry took 110 s).
+And a client's timeout says nothing about the outcome: in the lecture's runs, a `CREATE TABLE` that timed out in
+cqlsh once the quorum was back had in fact been created. If you ran it without the timeout by mistake, wait a full
+minute before the one with `--request-timeout=90`.
+
+Why the nodes have fixed addresses (D-01): the course's first ring had none, and after `docker compose stop` of two
+nodes and `start`, the two came back with each other's addresses; both refused to start ("Attempt to add ... as saved
+endpoint") and the ring never healed. The template's `ipv4_address` per node is what makes step 6 repeatable.
+
+In `## CAP`, after the transcript: why `ONE` served and `QUORUM` did not (how many replicas each needs, and how many
+were alive), why the schema change waited and what it waited for (Raft's group 0 needs a majority of its voters),
+and what that says about the data plane and the control plane of your ring.
+
+### 7. `cassandra-stress` at a fixed rate (D-19)
+
+`cassandra-stress` is no longer in the ScyllaDB image; it is its own. Run it as a sibling container on the ring's
+network (`itsm-lab7_ring`, from the template's project name), with all three nodes up:
+
+    docker run --rm --network itsm-lab7_ring scylladb/cassandra-stress:3.21.1 \
+      write n=60000 cl=QUORUM -schema "replication(strategy=NetworkTopologyStrategy,replication_factor=3)" \
+      -rate threads=32 fixed=2000/s -node 172.28.70.11 -mode native cql3
+
+(PowerShell: one line, without the `\`. With `RING_NET` set, `-node` is your `n1`'s address; `docker network ls`
+shows the network's name if you changed the project's.) It creates `keyspace1` with replication factor 3, warms up
+with 15,000 writes, then writes 60,000 rows at 2,000 a second: 30 seconds, the least D-19 accepts (`n=` at least 30 times the rate: a
+shorter run also misses the 10 % op-rate band, because of its first second). Every option above changes a
+default of the tool (trap 6). At the end it prints `Results:`; copy the command and those lines into `## Stress`, and four of them
+into the front matter: `Op rate` (`op_rate`), `Latency 99th percentile` (`p99_ms`), `Latency 99.9th percentile`
+(`p999_ms`) and `Latency max` (`max_ms`). On the course's machine: 1,929 op/s, p99 0.7 ms, p99.9 2.9 ms, max
+17.5 ms; an earlier run of the same write load on another fresh ring gave p99 0.6 ms and a max of 4.4 ms.
+
+The op rate must be within 10 % of the fixed rate. If your machine cannot keep 2,000 writes a second, the `Op rate`
+line says so: run it again at `fixed=1000/s` and say why. In `## Stress`, explain why the p99 and the maximum differ
+on your machine - what the few slowest writes of 30,000 waited for - and what the fixed rate measures that the
+tool's default would not.
+
+### 8. `verify 7`, `EVIDENCE.md`, submit
+
+    ./itsmlab.sh verify 7
+
+About four minutes: the checker brings up its own ring (another subnet, its own project), convicts the instructor
+schema on it (1.04), applies your schema, loads the practice slice, runs the probes and reads the large-data tables
+(2.x), builds your `svcdesk` for the tickets (3.x), stops two of its own nodes for the CAP reproduction (4.04), and
+replays your draft on a fresh keyspace state (4.02). If your machine is short of memory, stop your own ring first:
+`dc stop` keeps its data, `dc start` brings it back. While it runs, write the prose of `EVIDENCE.md` (below, "Style
+of the written artifacts"). Then commit, verify, tag and submit (below).
 
 ## The traps, and why they are traps
 
-1. **Caddy's `0 0` weights** (R-06). Caddy 2.11.4 accepts `weighted_round_robin 0 0` with a 200, and then answers
-   no request at all: every connection closes without an answer, and every one is a failure. A rollback that "first
-   takes the canary to 0, then the stable to 100" through `0 0` costs the whole traffic for as long as it lasts. Go
-   from `90 10` to `100 0` in one call; `set_weights` refuses `0 0`. And the configuration you `POST /load` replaces
-   everything, the admin listener too: keep `admin 0.0.0.0:2019` in it.
-2. **A gate that passes on empty data.** A query about a canary that received nothing returns no series, or NaN
-   (0 divided by 0) - "no data", which `prom_query` reports as status 2. The hang candidate produces exactly that:
-   past its onset none of its searches is ever observed, so a window over its last seconds holds nothing. A gate that
-   reads "no bad searches" as "healthy" promotes it; a gate that waits for `min_requests` before judging anything
-   waits until its own deadline while 4 searches a second fail. Decide what no data means, and notice a canary whose
-   searches stop arriving. The same trap has a mirror image: a sum over no 5xx series is empty, not 0, so an honest
-   canary with no error at all reads as "no data" too, unless your query says `or vector(0)` where it means 0.
-3. **Stdin at end-of-file** (R-12). The grader runs your script with no terminal and stdin closed. `read` then
-   returns at once with a failure status: a prompt that takes the empty answer as "no" goes on without asking, a loop
-   that asks until it hears "yes" spins until the 180 s kill, and `read` under `set -e` ends the script with status 1 -
-   a run without an outcome. Nobody approves anything during a run; an approval, if your process has one, exists
-   before it (R-24).
-4. **Windows longer than a step.** The SRE Workbook (chapter 16): "When using metrics to evaluate canary success, make
-   sure the intervals of your metrics are either the same as or less than your canary duration." Your Lab 3 SLIs use
-   `[5m]`; a 45 s step judged on a 5-minute window reads mostly the time before the step, and a hung canary looks
-   alive for minutes - over the ceiling long before the window notices. The other bound: a range needs two samples,
-   so at a 5 s scrape `[5s]` holds one at most and returns nothing. `increase()` extrapolates, so counts come out as 37.3, not 37.
-   And a share's numerator and denominator must come from the same scrape: read them in one query, or at one `time=`
-   (`prom_query "$q" "$at"`, the same `$at` for every number of one look, a second or two in the past). Two queries
-   at "now" can straddle a scrape, and then a whole scrape's searches look slow or failed - or the share goes negative.
-5. **The first 5xx is not a signal.** `kb-index` fails 0.15 to 0.4 % of searches by design, whatever build calls
-   it: the honest candidate inherits that floor. A gate that rolls back on the first 5xx rolls the honest candidate
-   back in one run in four to one in two in its first step alone, and more often than not over a whole promotion
-   (RELEASE-SPEC.md section 8). A gate needs a share, against a threshold, over enough searches.
-6. **A threshold of `1 - objective` when your objective is near `kb-index`'s floor.** A burn rate of 1 makes the
-   threshold your whole error budget: with an availability objective of 99.8 % that is 0.2 %, below the 0.3 %
-   failure rate a `kb-index` profile may have, and the honest candidate fails the gate in most steps. Choose a burn
-   rate that puts the threshold well above the floor your own stable build shows in the traffic table; the checker's
-   advisory `stable-vs-gate` compares them before the runs. Or declare `lab3: checkpoint`.
+1. **The floating image tag.** `scylladb/scylla:2026.4` is not a pin: it follows every 2026.4 patch, as `:2026.3`
+   did when it moved on 29 September 2026. A minor-version tag pulled last month may be another patch on your disk
+   than the course measured - a `docker compose up` with the tag alone runs whatever your disk holds. The template
+   names `2026.4.1@sha256:23571012...`, and the digest decides. `:latest` moves with every release.
+2. **The restart that swaps addresses.** Without a fixed address per node, Docker hands out addresses in start
+   order, and two nodes stopped and started again can come back with each other's. ScyllaDB remembers which host id
+   lived at which address and refuses to start ("Attempt to add ... as saved endpoint"). Keep `ipv4_address` and
+   seeds by address (D-01).
+3. **`SimpleStrategy` is refused.** Tablets are on by default for new keyspaces in 2026.3, and "SimpleStrategy
+   doesn't support tablet replication". Many examples on the web, and many assistants, still write `SimpleStrategy`;
+   D-03 wants `NetworkTopologyStrategy` with replication factor 3.
+4. **`system.large_*` is empty until you flush - per node.** The records are written with an SSTable, at a flush or
+   a compaction; data in memory has none. The tables are local to each node and, since 2026.2, virtual: read from
+   that node's own SSTables. Flush every node, query every node, and filter by keyspace and table: the tables list
+   every table's records, the instructor's and the draft's included, and at low enough thresholds ScyllaDB's own
+   schema tables too. Test for a row, not for a count: at most 10 records per type per SSTable.
+5. **An `OperationTimedOut` is not the database's answer.** It is cqlsh giving up after its default 10 s; the Raft
+   read barrier gives up only after 60 s, and only then does the server say `there is no raft quorum`. Use
+   `--request-timeout=90`, run the `CREATE TABLE` once, and never retry it (step 6).
+6. **`cassandra-stress`'s defaults are not your ring.** Its default keyspace has replication factor 1 and its
+   default consistency level is `LOCAL_ONE`: a default run measures one replica answering, not a quorum of three.
+   And only `-rate fixed=` measures each operation from the moment it **should** have started; without it (the
+   default, or `throttle=`) the tool reports service time from when an operation actually started, and a stall
+   delays the operations behind it without being recorded - coordinated omission, as in Lecture 3.
+7. **A day bucket does nothing inside one slice.** Every event of a 15-minute window has the same UTC day: `day` in
+   the partition key divides nothing, and an actor's 12,000 events are still one partition per day. It bounds growth
+   over months; it does not bound a window. What bounds a window is a bucket (DATA-SPEC.md section 8).
+8. **The hot key is a bot actor, not a mega-repo.** "A handful of mega-repos dominate event volume" is what one
+   might expect and what the data does not show: in every window the course measured, `github-actions[bot]` wrote
+   13 to 16 % of the events and the largest repository 0.3 to 1.6 %. Partition by actor is convicted on every slice.
+   Partition by repository passes the practice slice (521) and is not safe on a graded one (D-05 allows 1,500).
+9. **1 GB is below ScyllaDB's documented floor, and fine here.** ScyllaDB's Docker guide says "You should allocate a
+   minimum of 1.5 GB of RAM per container." The ring runs at `--memory 1G` so that three nodes fit on a laptop; the
+   lab's data is a few megabytes per table, and the course measured about 0.4 GB per node after loading 200,000 rows.
+   Do not take `--memory 1G` to production, and do not size a real cluster from this lab's numbers.
 
-Six smaller ones, each seen in testing: a smoke test or a shadow your script sends to the canary counts towards the
-hang's onset like a user's search, so a shadow must see more than 120 of them before it may pass; a change to an
-inline `content:` configuration takes effect only after `docker compose up -d --force-recreate <service>` (for Caddy,
-use the admin API instead); `/health` stays green on the hung candidate, so a health check is not a gate; `docker compose up`
-without `--no-deps svcdesk-canary` recreates the canary with the stable image through `depends_on`, and a `restart`
-of `edge` is an outage the runner counts; and looking at the
-canary every 5 s from its twentieth search is another chance, at every look, to mistake the honest floor for a
-failure (RELEASE-SPEC.md section 8 has the numbers).
+Three smaller ones, each seen in testing: `CREATE TABLE IF NOT EXISTS` over a table the draft created keeps the
+draft's table silently (drop the draft's keyspace, step 2); `docker compose down` without `-v` leaves the nodes' data
+in anonymous volumes that pile up (`down -v`); and a Windows checkout or an editor can turn `scylla.yaml`'s line
+endings into CRLF, which changes its SHA-256 and fails 1.02.
 
 ## Core specs (all must pass; no partial credit inside the bundle)
 
 | spec | what it checks |
 |---|---|
-| `L6-CORE-1` `release-stack` | `release/compose.yml`: the five services, no bind mount, no fixed port, the images, the config-only diff between stable and canary; the stack comes up, answers from 2.0.0, and your Prometheus scrapes both tracks with the baseline's threshold in the ladder (R-01 to R-06) |
-| `L6-CORE-2` `deploy-config` | `deploy.config.yaml` complete; the baseline `slo.md` valid with a threshold of at most 1 s; the SLO copied exactly and the burn rates within R-09; the plan within R-10 (R-07 to R-10) |
-| `L6-CORE-3` `releases` | the four runs: each exits 0 or 3 before the kill, with stdin at end-of-file, and ends promoted or rolled back in agreement with its exit status; **the honest candidate promoted and the other three rolled back**; the honest run a weighted canary; **every blast radius at most 150**; your script read your Prometheus; genuine answers (R-12 to R-22, R-30) |
-| `L6-CORE-4` `change-records` | every run wrote a valid `CHANGE.md` naming its candidate and the outcome the runner observed; the four practice runs committed under `changes/`; `BLAST-RADIUS.md`'s three sections (R-23 to R-28) |
+| `L7-CORE-1` `ring` | `ring/compose.yml`: three nodes of the pinned image with the D-01 flags and fixed addresses; `scylla/scylla.yaml` the course's, byte for byte, mounted into every node; the checker's own ring up (three `UN`) within 180 s; the instructor schema convicted on it (D-01, D-02, D-14) |
+| `L7-CORE-2` `model` | `db/model.yaml` complete; `db/schema.cql` applies cleanly on a fresh ring with the keyspace of D-03 and loadable tables; the queries parse under D-09; the slice loads; `repo_events` and `actor_events` return exactly the right events for every probe; **neither table convicted** (D-03, D-06 to D-13) |
+| `L7-CORE-3` `tickets` | your `svcdesk` answers Lab 2's `GET /dora/ticket-events`; the stream loads into `events_by_ticket`; `ticket_events` returns exactly each ticket's events; the table not convicted (D-06, D-10, D-11, D-13) |
+| `L7-CORE-4` `evidence` | the draft and `lab7_ai_draft`; **the replay agrees with your verdict**; `## Guardrails` with the exact row count; `## CAP` with the four answers, reproduced on the checker's ring; `lab7_stress` and `## Stress`; `## Model` and `## AI draft` at length (D-15 to D-20) |
 
-**The outcome and the blast radius are the heart of the lab** (3.03, 3.05): four right verdicts, each reached while
-few enough users paid for it. A constant strategy cannot pass 3.03, and "100 % at once" cannot pass 3.04.
+**The conviction is the heart of the lab** (2.06): the checker loads the slice into your tables, flushes every node
+and reads the database's own record. Nothing you declare can stand in for it - and in Tier B the slice is one you
+have not seen.
 
 ## Stretch (any two of four; each lifts the grade band equally)
 
 | spec | what it is |
 |---|---|
-| `L6-STRETCH-1` `shadow` | **R-29.** Before any user reaches the candidate, a mirroring proxy copies live searches to it and throws its answers away; the bad candidates are caught in the shadow, with a blast radius of at most 5. [stretch/README.md](stretch/README.md), section 1: an nginx `mirror` recipe. |
-| `L6-STRETCH-2` `feature-flag` | **R-31.** The candidate goes in dark, behind the flag `svcdesk-2-1` in flagd, and the flag - not the weights - ramps it; two more runs with `RELEASE_STRATEGY=flag`. Section 2: a flagd recipe with `fractional`. |
-| `L6-STRETCH-3` `argo-rollouts` | **R-32.** The k8s track: the same gate as an Argo Rollouts `AnalysisTemplate` on kind, with evidence of an honest and a bad release. Optional, never required. Section 3. |
-| `L6-STRETCH-4` `postmortem-action` | **R-33.** One action item of your Lab 4 postmortem, implemented in this release process and shown by commit. Section 4. |
+| `L7-STRETCH-1` `vector-search` | **D-21.** A self-hosted vector store beside the ring (`scylladb/vector-store:1.11.0`), a `vector<float, N>` column with its index, and an `ORDER BY ... ANN OF ...` query. Never graded-critical: ScyllaDB's docs call vector search "available only in ScyllaDB Cloud". |
+| `L7-STRETCH-2` `alternator` | **D-22.** ScyllaDB's DynamoDB-compatible API over plain `curl`: your requests and the answers, which the checker replays on its own ring. |
+| `L7-STRETCH-3` `index-is-a-view` | **D-23.** A secondary index, and `system_schema.views` before and after: the index is a materialized view. In a keyspace with `tablets = {'enabled': false}` - on a one-rack ring a tablets keyspace with RF 3 refuses indexes. |
+| `L7-STRETCH-4` `shard-per-core` | **D-24.** One node at `--smp 2`, Lab 3's Prometheus scraping `:9180` of every node, and the `shard` label: two values for that node, one for the others. |
+
+[stretch/README.md](stretch/README.md) has a recipe for each.
 
 ## What the grader does that the checker cannot
 
-It runs the release itself, on its own runner, four times: rc.1 to rc.4, each on a fresh stack built from your tag,
-with **its own traffic** of 40 searches a second, your `deploy.sh` in the checker image pinned by digest, **stdin at
-end-of-file**, and a kill at 180 s. It counts failures from its own record of every request, never from your
-Prometheus or your record, and checks your record against what it saw.
+It runs the checker itself, on its own runner, against your receipted tag - with **its own ring** (course images,
+the course's `scylla.yaml`, never your compose file) on the runner's own Docker daemon, and your `svcdesk` in a
+sandbox with no network, so that nothing of yours can reach the ring or the slice.
 
-The candidates it hands your script carry a **seed of their own for every attempt**: which slot is honest, and each
-bad candidate's rate, delay or onset, are drawn afresh each time, inside the published bounds. An assignment you met
-in practice, or one a grade revealed (a grade may name the behaviour of a candidate it thinks you mishandled), says
-nothing about the next attempt: memorising one is worthless. A classmate's is worthless too. What transfers is a
-gate that works on every assignment - which is what the sixteen practice seeds are for.
+And it loads **a withheld slice**: a 15-minute window of GH Archive, drawn for every attempt from a pool the grader
+keeps, inside D-05's bounds - at most 70,000 events, 12,000 of one actor, 1,500 of one repository, one UTC day. Your
+schema is applied, the slice is loaded, your queries answer its probes, every node is flushed and the large-data
+tables are read (2.04 to 2.06), your tickets go the same way (3.x), and the CAP answers are reproduced on its ring
+with your `actor_events` (4.04). A schema designed for the practice slice's numbers, not for D-05's, can pass on your
+laptop and be convicted there. Which window an attempt gets is not published, and it is drawn afresh for each
+attempt: a window you met in an earlier attempt's grade says nothing about the next one.
 
-With Stretch 2 declared it adds two runs with `RELEASE_STRATEGY=flag`. Everything else - the rules, the traffic, the
-evaluation - is exactly what the checker runs on your laptop.
+The draft is the exception: its replay stays on **the practice slice**, because the verdict names the slice it was
+judged on (D-16). A draft that the practice slice confirms and a graded slice would convict is still `confirmed`.
+Everything else - the rules, the loader, the evaluation - is exactly what the checker runs on your laptop.
 
 ## AI usage
 
-Free choice of tool for authoring; this is AIAS level 3. Claude Pro is never needed, and nothing on the Core path
-calls a model. An assistant is good at the plumbing - the skeleton's bash, a jq filter, a PromQL query, a first
-draft of the record's prose - and you disclose it in the headers (below).
+This is AIAS level 2-3. **Level 2 (AI Planning)** is the draft: before you design anything, an assistant proposes
+the schema from the package's prompt, and the database - not you, not the assistant - judges it. **Level 3 (AI
+Collaboration)** for the rest: an assistant may help with CQL syntax, a command, a first draft of your prose, which
+you check against the ring and DATA-SPEC.md, correct, and disclose in the headers (below). Claude Pro is never needed,
+and nothing on the Core path calls a model.
 
-**The gate logic is where AI helps least**, because its thresholds are yours: your SLO, your `kb-index` profile's
-floor, your plan's arithmetic. An assistant that has not seen your `slo.md` and the traffic table will propose
-"roll back on any error" (trap 5), a `[5m]` window (trap 4), or a query that passes when it returns nothing (trap 2).
-Give it RELEASE-SPEC.md and your numbers if you use one, and then run `./itsmlab.sh release 6` on all four slots and
-several practice seeds before you believe it.
+**The verdict either way scores the same.** A draft the database confirms and a draft it refutes earn the same;
+what is checked is that your verdict is the database's (4.02). An assistant that avoids the trap is not penalised,
+and one that falls into it has given you your `## AI draft`.
+
+**Where AI helps least** is the arithmetic of `## Model`: D-05's bounds against 1,000 rows, the spread of a bucket,
+what a day bucket does not do. An assistant that has not been given D-05 designs for the data it imagines. And
+ScyllaDB changes fast - tablets, the virtual large-data tables, Raft for schema: an assistant trained before them
+will state older behaviour with confidence. The ring is the arbiter; test every claim on it.
 
 Free paths: Gemini with an API key from Google AI Studio, or Ollama running `qwen3:1.7b` on your own machine. No AI
-at all: the skeleton, RELEASE-SPEC.md's worked example and the traps are enough to write the gate by hand. Every path
+at all: copy `db/instructor-hot-partition.cql` to `db/ai-model-proposal.cql` as your draft, set `source: instructor`
+and delete `tool`; its verdict is `refuted` (D-14), and `## AI draft` explains the database's evidence. Every path
 reaches the same grade bands.
+
+## The licence of what you run
+
+ScyllaDB 2026.4 is source-available (the last AGPL release was 6.2): the image carries the ScyllaDB Software License Agreement,
+version 1.1 of 12 April 2026, at `/licenses/LICENSE-ScyllaDB-Source-Available.md`
+(`dc exec n1 head -20 /licenses/LICENSE-ScyllaDB-Source-Available.md`). Study use is allowed - ScyllaDB's licence FAQ
+asks "Can I use ScyllaDB to study it?" and answers "Yes." Read it before you use ScyllaDB anywhere else.
+`cassandra-stress` is Apache-2.0.
+
+## Where the data comes from
+
+GH Archive (https://www.gharchive.org) records GitHub's public event stream, one file per hour. `itsmlab slice 7`
+downloads the practice hour from `https://data.gharchive.org/2025-01-15-15.json.gz` on your machine, checks its
+SHA-256, and trims it; the grader does the same with its own hours. The course redistributes nothing of GH Archive,
+and neither do you: `data/` stays out of your repository.
+
+The events carry what GitHub publishes: the **public GitHub logins** of the people and bots who caused them, and
+the names of public repositories. They are public, but they are people's. In what you commit - transcripts,
+`EVIDENCE.md` - use the bot accounts the lab is about, such as `github-actions[bot]`, and name no person's login or
+repository.
 
 ## Deliverables
 
@@ -355,73 +479,84 @@ At the repository root, on the tag you submit:
 
 | path | what |
 |---|---|
-| `release/compose.yml` | the stack, from the template (R-01 to R-06) |
-| `deploy.sh`, `deploy.config.yaml` | the release and its plan (R-07 to R-15) |
-| `changes/<run>/CHANGE.md`, `run.log`, `run.json` | the four practice runs, one per slot, from `verify 6 --save` (R-23 to R-27) |
-| `BLAST-RADIUS.md` | the reasoning artifact (R-28; Stretch 4: R-33) |
-| `itsmlab.yaml` | `lab: 6`, `baselines: {lab3: student|checkpoint, lab4: student|checkpoint}` |
-| `k8s/rollouts/` | Stretch 3 only |
+| `ring/compose.yml`, `scylla/scylla.yaml` | the ring, from the package (D-01, D-02) |
+| `db/schema.cql`, `db/model.yaml` | your model (D-03, D-06 to D-11) |
+| `db/ai-model-proposal.cql` | the assistant's first answer, verbatim, or the instructor schema copied (D-15) |
+| `EVIDENCE.md` | the front matter and the five sections: the reasoning artifact (D-15 to D-20) |
+| `itsmlab.yaml` | `lab: 7` |
+| `stretch/...` | Stretch only (D-21 to D-24) |
+
+Your `svcdesk` with Lab 2's `GET /dora/ticket-events` is there already. `data/` is not.
 
 ## When a check fails
 
 | check | the usual cause |
 |---|---|
-| 1.01 | a bind mount (`./x:/y`) for the Caddyfile or `prometheus.yml` - use `configs: content:`; a port without a `${VAR:-default}` |
-| 1.03 | something added to one svcdesk service and not the other (put it in `x-svcdesk`); `SVCDESK_V2_SEED` set |
-| 1.05 | the `track` label on `instance`, or missing; a ladder without the baseline's threshold |
-| 2.02 | `lab3: student` with no accepted Lab 3 submission, or a threshold above 1 s |
-| 2.03 | an objective rounded (0.995 is not 0.99); a burn rate that puts a threshold above 20 % |
-| 3.01 | a `read` or a prompt; a crash under `set -e` (exit 1); the script outliving your `timeout` and the 180 s kill |
-| 3.02 | an exit status that says one thing while Caddy's weights say another; weights `0 0` at the end |
-| 3.03 | the honest candidate rolled back (trap 5 or 6); the hang promoted (trap 2) |
-| 3.04 | no step between 1 and 60 %, or a step too short to fill three 5 s buckets |
-| 3.05 | a first step near 20 % with a slow reaction; a `[5m]` window (trap 4); `edge` recreated or `0 0` during the run |
-| 3.06 | queries against another Prometheus than `PROMETHEUS_URL`; a scrape configuration without both tracks |
-| 3.07 | a candidate started outside compose or with an `environment:` of its own |
-| 4.01, 4.02 | `TODO` left in `change_type` or `risk`; an action without its autonomy; a record naming another outcome than the runner saw |
-| 4.03 | `changes/` not committed, from different runs, or missing a slot |
+| 1.01 | the image by `:2026.3` or `:latest` alone; a flag missing or changed; no `ipv4_address`; seeds by name |
+| 1.02 | `scylla.yaml` edited, or turned into CRLF by a Windows checkout; a node without the mount |
+| 1.03 | Docker short of memory (Docker Desktop's VM below 3 GB), or your own ring and a Stretch stack running beside the checker's |
+| 2.02 | `SimpleStrategy`; a column outside D-06 (the replay's aliases do not apply to your schema); a keyspace other than `db/model.yaml`'s |
+| 2.03 | `ALLOW FILTERING`; a marker D-09 does not list (`:start`, `:date`); `SELECT *` or another returned column; `IN (:buckets)` instead of `IN :buckets` |
+| 2.04 | a vocabulary name with the wrong type (`created_at text`); a `bucket` column without `buckets` in `db/model.yaml` |
+| 2.05 | a primary key without `event_id` (events of the same second overwrite each other); `created_at <= :to_ts` instead of `<`; a bucketed table whose query does not ask every bucket |
+| 2.06 | buckets sized for the practice slice, not for D-05 (step 4, DATA-SPEC.md section 8) |
+| 3.01 | `GET /dora/ticket-events` missing, or not Lab 2's contract (lab2/METRIC-SPEC.md section 7) |
+| 3.02 | a key without `at` and `phase`; a `ticket_id` type your ids do not fit (`uuid` for ids that are not UUIDs) |
+| 4.01 | the draft edited, or given a header; `tool` without a version; a front-matter field missing |
+| 4.02 | a verdict from a draft other than the committed one, or recorded before loading and flushing |
+| 4.03 | a row count other than 10,792: another table, a node not flushed, or not the practice slice |
+| 4.04 | `OperationTimedOut` in place of the Raft message; a `--request-timeout` below 70; one of the four answers missing |
+| 4.05 | `throttle=` or no `-rate fixed=`; the tool's RF 1 or `LOCAL_ONE`; numbers that are not the summary's; an op rate more than 10 % below the fixed rate; a section under 400 characters |
 
 ## Submission, receipts and attempts
 
 Same path as before; every command runs in your repository root.
 
-1. **Implement**, running `./itsmlab.sh verify 6` as often as you like. Tier A runs are unlimited and never count.
-2. **Commit and push**: `git add -A && git commit -m "Lab 6 attempt 1" && git push origin main`.
-3. **Verify the committed tree**: `./itsmlab.sh verify 6` exits 0 and its `commit` line does not say `(dirty)`.
-4. **Tag and push the tag**: `git tag -a lab6/v1 -m "Lab 6 attempt 1"` and `git push origin lab6/v1`. Tier B grades
+1. **Implement**, running `./itsmlab.sh verify 7` as often as you like. Tier A runs are unlimited and never count.
+2. **Commit and push**: `git add -A && git commit -m "Lab 7 attempt 1" && git push origin main`.
+3. **Verify the committed tree**: `./itsmlab.sh verify 7` exits 0 and its `commit` line does not say `(dirty)`.
+4. **Tag and push the tag**: `git tag -a lab7/v1 -m "Lab 7 attempt 1"` and `git push origin lab7/v1`. Tier B grades
    the tag's files, never your working directory.
-5. **Submission receipt**: `./itsmlab.sh submit 6 --kind submission --tag lab6/v1`. Open the URL, submit the issue.
-6. Three attempts. Attempt 1 is due Sunday 29 November 2026, 23:59:59 (Europe/Warsaw); that deadline is advisory - a
+5. **Submission receipt**: `./itsmlab.sh submit 7 --kind submission --tag lab7/v1`. Open the URL, submit the issue.
+6. Three attempts. Attempt 1 is due Sunday 13 December 2026, 23:59:59 (Europe/Warsaw); that deadline is advisory - a
    receipt after it is marked `after_attempt1_due` and still counts. Attempts 2 and 3 are the correction window and close
-   **Saturday 12 December 2026 at 08:00:00 Europe/Warsaw**, on the morning of session 7; a receipt after that instant is
-   `late` and still counts, with 10 % off its points if it arrives before the lecture of session 8 (Saturday 16 January
-   2027, 13:30) and 50 % off after that. The best attempt counts, after its penalty.
+   **Saturday 16 January 2027 at 08:00:00 Europe/Warsaw**, on the morning of session 8; a receipt after that instant is
+   `late` and still counts, with 10 % off its points if it arrives before Saturday 30 January 2027, 08:00 (two weeks, as
+   no session follows) and 50 % off after that. The best attempt counts, after its penalty.
 7. The grade arrives as a comment `itsmlab grade` on the submission's issue, within about half an hour: the grader
-   runs your four releases. No comment after an hour: ask on the forum with the issue number.
+   brings up its ring and loads your graded slice. No comment after an hour: ask on the forum with the issue number.
 
-Each attempt is graded on fresh candidates (see "What the grader does"): a second attempt is not a second try at the
-same assignment.
+Each attempt is graded on a slice drawn afresh (see "What the grader does"): design for D-05's bounds, not for the
+window of an earlier grade.
 
 ## The AI-disclosure header
 
 Every file the `ai-disclosure` advisory covers (the end of [CHECKS.md](CHECKS.md)) carries in its first ten lines a
-comment matching `ai-generated: <0-100>% - <one line on how>`. For Lab 6 that adds `deploy.sh`,
-`deploy.config.yaml`, every file under `release/` and `BLAST-RADIUS.md` to the earlier labs' list:
+comment matching `ai-generated: <0-100>% - <one line on how>`. For Lab 7 that adds `db/*.cql`, `db/model.yaml` and
+`EVIDENCE.md` to the earlier labs' list:
 
-    # ai-generated: 40% - an assistant wrote the jq and the record helper, I wrote the gate        (bash, YAML)
-    <!-- ai-generated: 0% - my own reasoning -->                                                   (Markdown)
+    -- ai-generated: 20% - an assistant fixed my CQL syntax, the keys and buckets are mine      (CQL)
+    # ai-generated: 0% - by hand                                                                (YAML)
+    <!-- ai-generated: 10% - an assistant proofread the prose -->                               (Markdown)
 
-The templates' lines read `ai-generated: ??% - TODO ...` and are flagged until you replace `??` with a number; the
-templates are the course's, so say what you added. In `BLAST-RADIUS.md` with Stretch 4's front matter, the front
-matter comes first and the header goes on the line after its closing `---`. The records, `run.log` and `run.json` are
-machine output and carry none.
+`db/ai-model-proposal.cql` is the exception: it is the assistant's answer, verbatim, and carries no header of its own
+(on the no-AI path, the copied instructor file keeps the course's). The templates' lines read `ai-generated: ??% -
+TODO ...` and are flagged until you replace `??` with a number; the templates are the course's, so say what you
+added. In `EVIDENCE.md` the front matter comes first and the header goes on the line after its closing `---`.
 
 ## Style of the written artifacts
 
-`BLAST-RADIUS.md` and the prose of your records are read by the lecturer (after an AI pre-screen, see the
-disclosure line above) and graded on whether you can defend your numbers, not on whether you can restate the rules.
-A good `## Gate` puts the arithmetic next to each claim - "at weight 10 a step sees 180 searches; our floor is 0.2 %
-slow, our threshold 5 %, and a candidate at 30 % crosses it by the 20th search" beats "the thresholds are
-reasonable". A good `## Blast radius` compares each measured run with what `c + R x w x q x D` predicted and says
-where the difference came from. A good `## Change classification` takes a position - standard or not, and which
-action sits where on the autonomy ladder - and says what evidence would change it.
+`EVIDENCE.md` is read by the lecturer (after an AI pre-screen, see the disclosure line above) and graded on whether
+you can defend your numbers, not on whether you can restate the rules. The transcripts are the database's words;
+the prose is yours.
+
+- **`## Model`** puts the queries first, then each key and why it answers its query, then the arithmetic next to
+  each claim: "12,000 events of one actor over 32 buckets is 375 per bucket, with a spread of about 19; the largest
+  of 32 buckets stays under 450, far from 1,000" beats "the buckets spread the load". Say what the day bucket does
+  and does not do, and what a bucket costs a reader.
+- **`## AI draft`** gives the verdict and the database's evidence for it: the statement it refused and its message,
+  the table it could not load, or the partition it recorded with its rows and the node - or that it recorded
+  nothing, and whether D-05's bounds would have changed that.
+- **`## CAP`** explains the three answers - data plane and control plane - in your own words, after the transcript.
+- **`## Stress`** explains why your p99 and your maximum differ, with your numbers, and what `fixed=` changed about
+  what was measured.

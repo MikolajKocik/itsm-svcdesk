@@ -1,0 +1,11 @@
+# ai-generated: 40% - query-first model config for db/schema.cql drafted with Gemini (DATA-SPEC.md D-08, D-09)
+lab7_model:
+  keyspace: gh
+  tables:
+    events_by_repo:   {buckets: 4}
+    events_by_actor:  {buckets: 32}
+    events_by_ticket: {}
+  queries:
+    repo_events:   "SELECT event_id FROM gh.events_by_repo WHERE repo = :repo AND day = :day AND bucket IN :buckets AND created_at >= :from_ts AND created_at < :to_ts"
+    actor_events:  "SELECT event_id FROM gh.events_by_actor WHERE actor = :actor AND day = :day AND bucket IN :buckets AND created_at >= :from_ts AND created_at < :to_ts"
+    ticket_events: "SELECT at, phase FROM gh.events_by_ticket WHERE ticket_id = :ticket_id"

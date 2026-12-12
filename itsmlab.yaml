@@ -1,5 +1,5 @@
 # itsmlab.yaml - read by the checker (itsmlab) and by the wrappers itsmlab.sh / itsmlab.ps1.
-lab: 6                                   # the lab this repository is currently submitting
+lab: 7                                   # the lab this repository is currently submitting
 baselines: {lab3: student, lab4: student} # from Lab 2 on: per earlier lab, "student" or "checkpoint"
 repository: "MikolajKocik/itsm-svcdesk"             # your public GitHub repository, e.g. "jkowalski/itsm-svcdesk"
 submissions_repo: swasik/itsm-2026-submissions
